@@ -1,0 +1,8 @@
+Unity 6000.6.2f1 actual FBX import validation
+PASS 01_Coarse_Head_Chub | 6500 triangles | 1 material | UV present | 4096 texture | bounds=(0.1600, 0.0488, 0.0257)
+PASS 02_Taiwan_Striped_Barb | 6500 triangles | 1 material | UV present | 4096 texture | bounds=(0.2000, 0.0731, 0.0411)
+PASS 03_Taiwan_Bitterling | 6500 triangles | 1 material | UV present | 4096 texture | bounds=(0.0800, 0.0400, 0.0196)
+PASS 04_Banarescu_Gudgeon | 6500 triangles | 1 material | UV present | 4096 texture | bounds=(0.1000, 0.0331, 0.0137)
+PASS 05_Nile_Tilapia | 7500 triangles | 1 material | UV present | 4096 texture | bounds=(0.3000, 0.1367, 0.0711)
+PASS 06_Leopard_Sailfin_Pleco | 9214 triangles | 1 material | UV present | 4096 texture | bounds=(0.3201, 0.1169, 0.1115)
+ALL 6 PASS. Static assets. Vuforia tracking and device performance not tested.

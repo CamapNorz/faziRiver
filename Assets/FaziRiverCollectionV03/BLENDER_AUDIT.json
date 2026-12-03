@@ -1,0 +1,54 @@
+{
+  "pass_audit": true,
+  "reopened": true,
+  "fish": [
+    {
+      "id": "01_Coarse_Head_Chub",
+      "vertices_faces_uv_identical_to_v02": true,
+      "triangles": 6500,
+      "materials": 1,
+      "uv_sets": 1,
+      "texture_packed": true
+    },
+    {
+      "id": "02_Taiwan_Striped_Barb",
+      "vertices_faces_uv_identical_to_v02": true,
+      "triangles": 6500,
+      "materials": 1,
+      "uv_sets": 1,
+      "texture_packed": true
+    },
+    {
+      "id": "03_Taiwan_Bitterling",
+      "vertices_faces_uv_identical_to_v02": true,
+      "triangles": 6500,
+      "materials": 1,
+      "uv_sets": 1,
+      "texture_packed": true
+    },
+    {
+      "id": "04_Banarescu_Gudgeon",
+      "vertices_faces_uv_identical_to_v02": true,
+      "triangles": 6500,
+      "materials": 1,
+      "uv_sets": 1,
+      "texture_packed": true
+    },
+    {
+      "id": "05_Nile_Tilapia",
+      "vertices_faces_uv_identical_to_v02": true,
+      "triangles": 7500,
+      "materials": 1,
+      "uv_sets": 1,
+      "texture_packed": true
+    },
+    {
+      "id": "06_Leopard_Sailfin_Pleco",
+      "vertices_faces_uv_identical_to_v02": true,
+      "triangles": 9214,
+      "materials": 1,
+      "uv_sets": 1,
+      "texture_packed": true
+    }
+  ]
+}
