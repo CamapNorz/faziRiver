@@ -107,6 +107,7 @@ namespace FaziRiver.AR
         void LateUpdate()
         {
             if(!controller)return;
+            controller.previewCamera.rect=FaziPortraitFrame.PreviewCameraRect();
             if(simulating)UpdateSimulationPositions();
             foreach(var p in presentations)
             {
@@ -123,12 +124,6 @@ namespace FaziRiver.AR
             }
             UpdateSocial();
             river.Tick(controller.IsAR,Time.time);
-            if(!controller.IsAR && !simulating)
-            {
-                // Clear the whole framebuffer; a partial camera rect retains old
-                // IMGUI pixels in the gutters after switching from simulation.
-                controller.previewCamera.rect=new Rect(0,0,1,1);
-            }
         }
         void ApplyAlpha(Presentation p)
         {

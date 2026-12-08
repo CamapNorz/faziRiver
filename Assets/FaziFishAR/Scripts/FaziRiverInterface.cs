@@ -18,7 +18,8 @@ namespace FaziRiver.AR
         readonly FaziFishARController owner;
         readonly FaziFishExhibit exhibit;
         readonly Font font, displayFont;
-        readonly Texture2D rounded, rule;
+        readonly Texture2D rule;
+        readonly FaziUiLocale locale = new FaziUiLocale();
         GUIStyle title, headline, body, meta, latin, button;
         float scale, w, h, midTop, bottom, drawerBottom;
         Rect header, dock, drawer, simulation, status;
@@ -43,23 +44,7 @@ namespace FaziRiver.AR
             displayFont = Resources.Load<Font>("FaziFieldNotesTC");
             if (!displayFont) displayFont = font;
             if (!owner.IsAR && !exhibit.simulating) exhibit.showInfo = false;
-            rounded = CreateMask(32, 8);
             rule = Texture2D.whiteTexture;
-        }
-
-        static Texture2D CreateMask(int size, int radius)
-        {
-            var t = new Texture2D(size, size, TextureFormat.RGBA32, false) { name = "Fazi HUD corner mask", hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp };
-            var pixels = new Color32[size * size];
-            for (int y = 0; y < size; y++)
-            for (int x = 0; x < size; x++)
-            {
-                float dx = Mathf.Max(0, Mathf.Abs(x + .5f - size / 2f) - (size / 2f - radius));
-                float dy = Mathf.Max(0, Mathf.Abs(y + .5f - size / 2f) - (size / 2f - radius));
-                pixels[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(Mathf.Clamp01(radius + .5f - Mathf.Sqrt(dx * dx + dy * dy)) * 255));
-            }
-            t.SetPixels32(pixels); t.Apply(false, true);
-            return t;
         }
 
         static Rect At(float x, float y, float width, float height) => new Rect(x, y, Mathf.Max(0, width), Mathf.Max(0, height));
@@ -86,26 +71,38 @@ namespace FaziRiver.AR
             if (r.width <= 0 || r.height <= 0) return;
             var old = Gui.color; Gui.color = c; Gui.DrawTexture(r, rule); Gui.color = old;
         }
-        void Patch(Rect r, float radius, Color c)
+        void Patch(Rect r, float radius, Color c, float outline = 0)
         {
             if (r.width <= 0 || r.height <= 0) return;
             radius = Mathf.Min(radius, r.width * .5f, r.height * .5f);
-            var old = Gui.color; Gui.color = c;
-            const float u = .25f, o = .75f, seam = .015625f;
-            Gui.DrawTextureWithTexCoords(At(r.x, r.y, radius, radius), rounded, At(0, o, u, u));
-            Gui.DrawTextureWithTexCoords(At(r.xMax - radius, r.y, radius, radius), rounded, At(o, o, u, u));
-            Gui.DrawTextureWithTexCoords(At(r.x, r.yMax - radius, radius, radius), rounded, At(0, 0, u, u));
-            Gui.DrawTextureWithTexCoords(At(r.xMax - radius, r.yMax - radius, radius, radius), rounded, At(o, 0, u, u));
-            // Sample the solid middle. Each strip fills the space between two corner quads.
-            Gui.DrawTextureWithTexCoords(At(r.x + radius, r.y, r.width - radius * 2, r.height), rounded, At(.5f - seam, .5f - seam, seam * 2, seam * 2));
-            Gui.DrawTextureWithTexCoords(At(r.x, r.y + radius, radius, r.height - radius * 2), rounded, At(.5f - seam, .5f - seam, seam * 2, seam * 2));
-            Gui.DrawTextureWithTexCoords(At(r.xMax - radius, r.y + radius, radius, r.height - radius * 2), rounded, At(.5f - seam, .5f - seam, seam * 2, seam * 2));
-            Gui.color = old;
+            // Let Unity shade a continuous rounded rectangle. Splitting a low-res
+            // mask over seven UV quads can produce slivers at non-integer GUI scale.
+            Gui.DrawTexture(r, rule, ScaleMode.StretchToFill, true, 0, c, outline, radius);
         }
         void Frame(Rect r, Color fill, Color edge)
         {
-            Patch(r, 15, edge);
-            Patch(Inset(r, 1), 14, fill);
+            Patch(r, 15, fill);
+            Patch(r, 15, edge, 1f);
+        }
+        void Stroke(Vector2 a, Vector2 b, float thickness, Color c)
+        {
+            var m = Gui.matrix;
+            try
+            {
+                var d = b - a;
+                GUIUtility.RotateAroundPivot(Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg, a);
+                Patch(At(a.x - thickness * .5f, a.y - thickness * .5f, d.magnitude + thickness, thickness),
+                      thickness * .5f, c);
+            }
+            finally { Gui.matrix = m; }
+        }
+        void SelectionCheck(Rect r, float textWidth, Color color)
+        {
+            float x = r.center.x - (textWidth + 20) * .5f + 2f;
+            float y = r.center.y;
+            var joint = new Vector2(x + 3.5f, y + 3f);
+            Stroke(new Vector2(x, y - .5f), joint, 1.9f, color);
+            Stroke(joint, new Vector2(x + 11, y - 4.5f), 1.9f, color);
         }
         void Label(Rect r, string s, GUIStyle style, Color? color = null)
         {
@@ -114,7 +111,8 @@ namespace FaziRiver.AR
             Gui.Label(r, s, style);
             style.normal.textColor = prior;
         }
-        bool Tap(Rect r, string label, bool selected = false, bool strong = false)
+        string L(string zh, string en) => locale.Text(zh, en);
+        bool Tap(Rect r, string label, bool selected = false, bool strong = false, bool wrap = false)
         {
             if (r.width < 1 || r.height < 1) return false;
             var e = Event.current;
@@ -127,29 +125,34 @@ namespace FaziRiver.AR
             bool held = mobileTouch
                 ? fingerDown && !swipe && TouchContains(r, fingerStart) && TouchContains(r, fingerPosition)
                 : mousePressed && hovering && mousePressedRect.Equals(r) && GUIUtility.hotControl != 0;
-            Rect silhouette = Inset(r, held ? 2 : 0);
-            float radius = strong ? Mathf.Min(20, silhouette.height * .5f) : 11;
-            if (strong && !selected)
-            {
-                Patch(silhouette, radius, Bright);
-                Patch(Inset(silhouette, 1), Mathf.Max(1, radius - 1), hovering || held ? Rule : Ink);
-            }
-            else Patch(silhouette, radius, selected ? Bright : hovering || held ? Rule : Tile);
-            // The selected tab or on toggle has a stroke as a second cue, beyond color.
-            if (selected)
-                Patch(At(silhouette.center.x - 9, silhouette.yMax - 8, 18, 2), 1, Ink);
-            else if (held)
-                Patch(At(silhouette.center.x - 9, silhouette.yMax - 6, 18, 2), 1, Paper);
-            SetButtonTone(selected ? Ink : Paper);
+            Color face = strong || selected ? Bright : Tile;
+            Color ink = strong || selected ? Ink : Paper;
+            // Press and hover are state layers, not cuts or changes to hit geometry.
+            if (held) face = Color.Lerp(face, ink, .14f);
+            else if (hovering) face = Color.Lerp(face, ink, .09f);
+            Patch(r, r.height * .5f, face);
+
+            SetButtonTone(ink);
+            float textWidth = selected ? button.CalcSize(new GUIContent(label)).x : 0f;
+            bool showCheck = selected && r.width >= textWidth + 28;
+            Vector2 priorOffset = button.contentOffset;
+            bool priorWrap = button.wordWrap;
+            button.wordWrap = wrap;
+            button.contentOffset = showCheck ? new Vector2(9, 0) : Vector2.zero;
             bool pressed;
-            if (mobileTouch)
+            try
             {
-                Label(r, label, button);
-                pressed = touchDrawing && releasedTouch && !swipe && !touchConsumed
-                    && TouchContains(r, fingerStart) && TouchContains(r, fingerPosition);
-                if (pressed) touchConsumed = true;
+                if (showCheck) SelectionCheck(r, textWidth, ink);
+                if (mobileTouch)
+                {
+                    Label(r, label, button);
+                    pressed = touchDrawing && releasedTouch && !swipe && !touchConsumed
+                        && TouchContains(r, fingerStart) && TouchContains(r, fingerPosition);
+                    if (pressed) touchConsumed = true;
+                }
+                else pressed = Gui.Button(r, label, button);
             }
-            else pressed = Gui.Button(r, label, button);
+            finally { button.contentOffset = priorOffset; button.wordWrap = priorWrap; }
             return pressed;
         }
         void SetButtonTone(Color c) { button.normal.textColor = button.hover.textColor = button.active.textColor = button.focused.textColor = c; }
@@ -157,8 +160,8 @@ namespace FaziRiver.AR
         public void Draw()
         {
             if (!owner || !exhibit || owner.fish == null || owner.fish.Length == 0) return;
-            Rect safe = Screen.safeArea;
-            if (safe.width < 1 || safe.height < 1) safe = new Rect(0, 0, Screen.width, Screen.height);
+            Rect safe = FaziPortraitFrame.SafeArea();
+            FaziPortraitFrame.DrawGutters();
             // Design unit follows the effective short edge. On 360px wide viewports a
             // 52-unit control is about 45px; portrait and landscape use separate layouts.
             scale = Mathf.Clamp(Mathf.Min(safe.width / 420f, safe.height / 515f), .62f, Application.isMobilePlatform ? 4f : 1.35f);
@@ -181,8 +184,7 @@ namespace FaziRiver.AR
                 int items = mode == Mode.Preview ? owner.fish.Length : tracked;
                 int cols = compact && items > 3 ? 3 : Mathf.Max(1, items);
                 int rows = items == 0 ? 0 : Mathf.CeilToInt(items / (float)cols);
-                float footerH = mode == Mode.Preview ? 56 + rows * 54
-                    : rows == 0 ? 60 : 44 + rows * 54;
+                float footerH = (mode == Mode.Preview ? 62 : rows == 0 ? 66 : 54) + rows * 54;
                 bottom = h - Margin - footerH;
                 if (mode == Mode.Demo) Simulation();
                 if (mode != Mode.Preview && exhibit.labels && !exhibit.showSettings && !exhibit.showInfo) FishMarkers();
@@ -195,22 +197,28 @@ namespace FaziRiver.AR
         }
         void Header(Mode mode)
         {
-            float navWidth = doubleNav ? w - Margin * 2 : 450;
+            float navWidth = doubleNav ? w - Margin * 2 : 382;
             header = At(Margin, Margin, w - Margin * 2, doubleNav ? 104 : 56);
             float brandW = 152;
             Rect brand = At(header.x, header.y, brandW, 49);
             Patch(brand, 12, Ink);
             Pixel(At(brand.x + 12, brand.y + 12, 2, 25), Bright);
-            Label(At(brand.x + 21, brand.y + 5, brandW - 26, 32), "筏子溪", title);
-            Label(At(brand.x + 21, brand.y + 32, brandW - 26, 18), "水下圖鑑", meta);
+            Label(At(brand.x + 21, brand.y + 5, brandW - 26, 32), L("筏子溪", "Fazi River"), title);
+            Label(At(brand.x + 21, brand.y + 32, brandW - 26, 18), L("水下圖鑑", "Underwater guide"), meta);
 
-            float left = doubleNav ? header.x : header.xMax - navWidth;
+            const float languageW = 90;
+            if (Tap(At(header.xMax - languageW, header.y, languageW, Line), L("English", "繁體中文")))
+            {
+                locale.Toggle();
+                scroll = Vector2.zero;
+            }
+            float left = doubleNav ? header.x : header.xMax - languageW - 6 - navWidth;
             float top = doubleNav ? header.y + 53 : header.y;
             float gap = 6, width = (navWidth - gap * 3) / 4f;
-            if (Tap(At(left, top, width, Line), "圖鑑", mode == Mode.Preview) && mode != Mode.Preview) { owner.EnterPreview(); exhibit.showInfo = false; exhibit.showSettings = false; }
-            if (Tap(At(left + width + gap, top, width, Line), "掃描", mode == Mode.Camera, true) && mode != Mode.Camera) { exhibit.showInfo = false; exhibit.showSettings = false; if (mode == Mode.Demo) owner.EnterPreview(); owner.EnterAR(); }
-            if (Tap(At(left + (width + gap) * 2, top, width, Line), "多卡示範", mode == Mode.Demo) && mode != Mode.Demo) owner.EnterSimulation();
-            if (Tap(At(left + (width + gap) * 3, top, width, Line), "設定", exhibit.showSettings))
+            if (Tap(At(left, top, width, Line), L("圖鑑", "Guide"), mode == Mode.Preview) && mode != Mode.Preview) { owner.EnterPreview(); exhibit.showInfo = false; exhibit.showSettings = false; }
+            if (Tap(At(left + width + gap, top, width, Line), L("掃描", "Scan"), mode == Mode.Camera, true) && mode != Mode.Camera) { exhibit.showInfo = false; exhibit.showSettings = false; if (mode == Mode.Demo) owner.EnterPreview(); owner.EnterAR(); }
+            if (Tap(At(left + (width + gap) * 2, top, width, Line), L("多卡示範", "Demo"), mode == Mode.Demo) && mode != Mode.Demo) owner.EnterSimulation();
+            if (Tap(At(left + (width + gap) * 3, top, width, Line), L("設定", "Settings"), exhibit.showSettings))
             {
                 exhibit.showSettings = !exhibit.showSettings; exhibit.showInfo = false; scroll = Vector2.zero;
             }
@@ -223,16 +231,16 @@ namespace FaziRiver.AR
             Frame(simulation, Ink, Rule);
             float x = simulation.x + 10, y = simulation.y + 9;
             float a = (simulation.width - 25) * .49f;
-            if (Tap(At(x, y, a, 45), exhibit.simulationCount == 2 ? "改為六張" : "改為兩張"))
+            if (Tap(At(x, y, a, 45), exhibit.simulationCount == 2 ? L("改為六張", "Show 6 cards") : L("改為兩張", "Show 2 cards")))
                 exhibit.SetSimulationCount(exhibit.simulationCount == 2 ? 6 : 2);
-            if (Tap(At(x + a + 5, y, simulation.width - a - 25, 45), owner.fish[0].tracked ? "遮住第一張" : "恢復第一張"))
+            if (Tap(At(x + a + 5, y, simulation.width - a - 25, 45), owner.fish[0].tracked ? L("遮住第一張", "Hide card 1") : L("恢復第一張", "Restore card 1")))
                 owner.SetTracked(owner.fish[0], !owner.fish[0].tracked);
-            Label(At(x, y + 59, 91, 24), "圖卡間距", meta);
+            Label(At(x, y + 59, 91, 24), L("圖卡間距", "Card spacing"), meta);
             exhibit.cardSpacing = Slider(At(x + 90, y + 54, simulation.width - 112, 42), exhibit.cardSpacing, .13f, .42f);
         }
         void ScanPrompt()
         {
-            const string heading = "把完整圖卡放進畫面";
+            string heading = L("把完整圖卡放進畫面", "Fit the whole card in view");
             float cardW = Mathf.Min(w - 2 * Margin, 360);
             float gap = bottom - midTop;
             float targetW = Mathf.Min(220, cardW * .65f);
@@ -260,10 +268,15 @@ namespace FaziRiver.AR
         {
             dock = At(Margin, bottom, w - Margin * 2, h - Margin - bottom);
             bool guide = mode == Mode.Preview, demo = mode == Mode.Demo;
-            string eyebrow = guide ? "物種圖鑑 · " + owner.fish.Length + " 種魚" : demo ? "離線示範 · " + items + " 張圖卡" : "已辨識 " + items + " 張圖卡";
-            string hint = demo ? "真實辨識請切換掃描。" : guide ? owner.status : items > 0 ? exhibit.relation : exhibit.qualityHint;
+            string eyebrow = guide ? L($"物種圖鑑 · {owner.fish.Length} 種魚", $"Field guide · {owner.fish.Length} species")
+                : demo ? L($"離線示範 · {items} 張圖卡", $"Offline demo · {items} cards")
+                : items == 1 ? L("已辨識 1 張圖卡", "1 card tracked") : L($"已辨識 {items} 張圖卡", $"{items} cards tracked");
+            string hint = demo ? L("真實辨識請切換掃描。", "Use Scan for live card recognition.")
+                : guide ? locale.Status(owner.status) : items > 0 ? locale.Relation(exhibit.relation)
+                : !string.IsNullOrEmpty(owner.status) && owner.status.StartsWith("Vuforia 啟動中", StringComparison.Ordinal)
+                    ? locale.Status(owner.status) : locale.CameraQuality(exhibit.qualityHint);
             float badgeW = Mathf.Min(dock.width, guide ? 500 : 440);
-            float badgeH = guide ? 49 : items == 0 ? 58 : 42;
+            float badgeH = guide ? 59 : items == 0 ? 64 : 51;
             Rect badge = At(dock.x, dock.y, badgeW, badgeH);
             Patch(badge, 10, Ink);
             Label(At(badge.x + 10, badge.y + 4, badgeW - 20, 21), eyebrow, meta, Bright);
@@ -276,10 +289,11 @@ namespace FaziRiver.AR
             for (int i = 0; i < owner.fish.Length; i++)
             {
                 if (!guide && !owner.fish[i].tracked) continue;
-                Rect c = At(dock.x + (n % cols) * (width + 6), dock.y + (guide ? 54 : 44) + (n / cols) * 54, width, Line);
+                Rect c = At(dock.x + (n % cols) * (width + 6), dock.y + (guide ? 62 : 54) + (n / cols) * 54, width, Line);
                 bool focused = (guide ? owner.selected : exhibit.focus) == i && (guide || exhibit.showInfo);
-                string label = guide ? owner.fish[i].displayName : "觀察 " + (n + 1).ToString("00");
-                if (Tap(c, label, focused)) OpenFish(i);
+                string number = (n + 1).ToString("00");
+                string label = guide ? locale.Name(owner.fish[i]) : L($"觀察 {number}", $"View {number}");
+                if (Tap(c, label, focused, wrap: guide && locale.English)) OpenFish(i);
                 n++;
             }
         }
@@ -303,50 +317,50 @@ namespace FaziRiver.AR
             drawer = At(w - Margin - drawerW, y, drawerW, drawerBottom - y);
             Frame(drawer, Ink, Rule);
             float x = drawer.x + 13, width = drawer.width - 26;
-            if (Tap(At(drawer.xMax - 71, drawer.y + 8, 60, Line), "收起"))
+            if (Tap(At(drawer.xMax - 71, drawer.y + 8, 60, Line), L("收起", "Close")))
             { exhibit.showInfo = exhibit.showSettings = false; return; }
-            string heading = settings ? "展示設定" : owner.fish[focus].displayName;
-            Label(At(x, drawer.y + 17, width - 70, 31), heading, headline);
+            string heading = settings ? L("展示設定", "Display settings") : locale.Name(owner.fish[focus]);
+            float headingW = width - 70;
+            float headingH = headline.CalcHeight(new GUIContent(heading), headingW);
+            float nameY = Mathf.Max(49, 17 + headingH + 4);
+            Label(At(x, drawer.y + 17, headingW, headingH + 3), heading, headline);
             if (!settings)
             {
                 var fish = owner.fish[focus];
-                Label(At(x, drawer.y + 49, width, 19), fish.scientificName, latin);
+                if (heading != fish.scientificName) Label(At(x, drawer.y + nameY, width, 19), fish.scientificName, latin);
             }
-            float top = settings ? 61 : 75;
+            float top = settings ? Mathf.Max(61, 17 + headingH + 8) : nameY + 26;
             Rect scrollRect = At(x, drawer.y + top, width, drawer.height - top - 10);
             float contentW = Mathf.Max(60, width - 17);
-            float contentH = settings ? (mode == Mode.Preview ? 396 : 322) : DetailsHeight(focus, contentW);
+            var facts = settings ? null : locale.Facts(owner.fish[focus], FaziFishFacts.Get(focus));
+            float contentH = settings ? SettingsHeight(mode, contentW) : DetailsHeight(facts, contentW);
             if (scrollRect.height < 2) return;
             TouchScroll(scrollRect, contentH);
             scroll = Gui.BeginScrollView(scrollRect, scroll, At(0, 0, contentW, contentH), false, contentH > scrollRect.height);
             clippedTouch = true; touchClip = scrollRect; clipOffset = scrollRect.position - scroll;
-            if (settings) Settings(mode, contentW); else Details(focus, contentW);
+            if (settings) Settings(mode, contentW); else Details(focus, contentW, facts);
             clippedTouch = false;
             Gui.EndScrollView();
         }
-        // Keep the original database variant in the fact table; this bundled
-        // font subset uses the common spelling already shown in the scene.
-        static string NoteForDisplay(FaziFishFact f) => f.note.Replace("\U00029F27", "賓");
-        float DetailsHeight(int focus, float width)
+        string ExhibitNotice => L("模型、動作與棲地為展示示意，不是筏子溪現地調查紀錄。", "Models, behavior and habitats are illustrative. This is not a field survey of the Fazi River.");
+        float DetailsHeight(string[] lines, float width)
         {
-            var f = FaziFishFacts.Get(focus);
-            string[] lines = { f.feature, f.habitat, f.diet, NoteForDisplay(f), "模型、動作與棲地為展示示意，不是筏子溪現地調查紀錄。" };
-            float value = 116;
-            foreach (string s in lines) value += body.CalcHeight(new GUIContent(s), width - 20) + 39;
-            return value;
+            float value = 100;
+            foreach (string line in lines) value += body.CalcHeight(new GUIContent(line), width - 20) + 39;
+            return value + body.CalcHeight(new GUIContent(ExhibitNotice), width - 20) + 39;
         }
-        void Details(int focus, float width)
+        void Details(int focus, float width, string[] facts)
         {
             var f = FaziFishFacts.Get(focus);
             Patch(At(0, 0, width, 28), 9, f.introduced ? AmberBg : Tile);
-            Label(At(9, 6, width - 18, 21), f.introduced ? "外來魚種 · 勿棄養或放流" : "臺灣原生魚種", meta, f.introduced ? Amber : Bright);
+            Label(At(9, 6, width - 18, 21), f.introduced ? L("外來魚種 · 勿棄養或放流", "Introduced · Do not release") : L("臺灣原生魚種", "Native to Taiwan"), meta, f.introduced ? Amber : Bright);
             float y = 35;
-            Section("辨識特徵", f.feature, width, ref y);
-            Section("棲息環境", f.habitat, width, ref y);
-            Section("食性", f.diet, width, ref y);
-            Section("關於這種魚", NoteForDisplay(f), width, ref y);
-            Section("展示說明", "模型、動作與棲地為展示示意，不是筏子溪現地調查紀錄。", width, ref y);
-            if (Tap(At(0, y + 4, width, Line), "開啟臺灣魚類資料庫")) Application.OpenURL(f.url);
+            Section(L("辨識特徵", "Identification"), facts[0], width, ref y);
+            Section(L("棲息環境", "Habitat"), facts[1], width, ref y);
+            Section(L("食性", "Diet"), facts[2], width, ref y);
+            Section(L("關於這種魚", "About this fish"), facts[3], width, ref y);
+            Section(L("展示說明", "Exhibit note"), ExhibitNotice, width, ref y);
+            if (Tap(At(0, y + 4, width, Line), L("開啟臺灣魚類資料庫", "Taiwan Fish Database"))) Application.OpenURL(locale.Source(owner.fish[focus], f));
         }
         void Section(string k, string v, float width, ref float y)
         {
@@ -356,21 +370,24 @@ namespace FaziRiver.AR
             Label(At(2, y + 25, width - 4, t + 4), v, body);
             y += t + 39;
         }
+        string CardAdvice => L("圖卡平放，沿河道排列；可同時辨識多張。避免強烈反光，圖卡預設寬度為 20 cm。", "Lay cards flat along the river. You can scan several at once. Avoid glare. Standard card width: 20 cm.");
+        float SettingsHeight(Mode mode, float width) =>
+            (mode == Mode.Preview ? 284 : 174) + body.CalcHeight(new GUIContent(CardAdvice), width) + 14;
         void Settings(Mode mode, float width)
         {
-            string State(bool on) => on ? "開啟" : "關閉";
-            if (Tap(At(0, 1, width, Line), "河床與水光：" + State(exhibit.habitats), exhibit.habitats)) exhibit.habitats = !exhibit.habitats;
-            if (Tap(At(0, 55, width, Line), "魚群避讓：" + State(exhibit.interactions), exhibit.interactions)) exhibit.interactions = !exhibit.interactions;
-            if (Tap(At(0, 109, width, Line), "魚上方的觀察按鈕：" + State(exhibit.labels), exhibit.labels)) exhibit.labels = !exhibit.labels;
+            string State(bool on) => on ? L("開啟", "On") : L("關閉", "Off");
+            if (Tap(At(0, 1, width, Line), L("河床與水光：", "Riverbed and light: ") + State(exhibit.habitats), exhibit.habitats)) exhibit.habitats = !exhibit.habitats;
+            if (Tap(At(0, 55, width, Line), L("魚群避讓：", "Fish avoidance: ") + State(exhibit.interactions), exhibit.interactions)) exhibit.interactions = !exhibit.interactions;
+            if (Tap(At(0, 109, width, Line), L("魚上方的觀察按鈕：", "Fish markers: ") + State(exhibit.labels), exhibit.labels)) exhibit.labels = !exhibit.labels;
             float y = 174;
             if (mode == Mode.Preview)
             {
-                if (Tap(At(0, 163, width, Line), "模型自動旋轉：" + State(owner.autoRotate), owner.autoRotate)) owner.autoRotate = !owner.autoRotate;
-                Label(At(0, 224, width, 20), "模型大小", meta);
+                if (Tap(At(0, 163, width, Line), L("模型自動旋轉：", "Auto-rotate model: ") + State(owner.autoRotate), owner.autoRotate)) owner.autoRotate = !owner.autoRotate;
+                Label(At(0, 224, width, 20), L("模型大小", "Model size"), meta);
                 owner.modelScale = Slider(At(0, 244, width - 8, 42), owner.modelScale, .5f, 2f);
                 y = 284;
             }
-            Label(At(0, y, width, 86), "圖卡平放，沿河道排列；可同時辨識多張。避免強烈反光，圖卡預設寬度為 20 cm。", body);
+            Label(At(0, y, width, body.CalcHeight(new GUIContent(CardAdvice), width) + 3), CardAdvice, body);
         }
         // New Input System provides real touch data even when no legacy touch-to-mouse
         // events are synthesized. Desktop keeps native IMGUI mouse and wheel support.
@@ -445,7 +462,7 @@ namespace FaziRiver.AR
         {
             Mode m = exhibit.simulating ? Mode.Demo : Mode.Camera;
             var cam = CurrentCamera(m); if (!cam) return;
-            Rect safe = Screen.safeArea;
+            Rect safe = FaziPortraitFrame.SafeArea();
             for (int i = 0; i < exhibit.presentations.Count; i++)
             {
                 var p = exhibit.presentations[i];
@@ -486,9 +503,6 @@ namespace FaziRiver.AR
             }
             if (hit >= 0) { OpenFish(hit); if (mobileTouch) touchConsumed = true; else e.Use(); }
         }
-        public void Dispose()
-        {
-            if (rounded) UnityEngine.Object.Destroy(rounded);
-        }
+        public void Dispose() { }
     }
 }

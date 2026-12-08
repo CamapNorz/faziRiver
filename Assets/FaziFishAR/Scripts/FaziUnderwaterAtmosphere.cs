@@ -8,8 +8,9 @@ namespace FaziRiver.AR
     // Live passthrough uses no bed/rocks, so a physical table or card is never replaced.
     internal sealed class FaziUnderwaterAtmosphere
     {
-        const int Drifters=124;
-        readonly Mesh backdrop,terrain,drift;
+        const int Drifters=76;
+        readonly Mesh backdrop,terrain,drift,leftGrass,rightGrass;
+        readonly Renderer[] sidePlants;
         readonly Material optics,substrate,particle;
         readonly Vector3[] pane=new Vector3[4];
         readonly Vector3[] driftVertices=new Vector3[Drifters*4];
@@ -39,13 +40,16 @@ namespace FaziRiver.AR
                 driftSeeds[i]=new Vector3((float)rng.NextDouble(),(float)rng.NextDouble(),(float)rng.NextDouble());
                 uv[v]=Vector2.zero;uv[v+1]=Vector2.up;uv[v+2]=Vector2.one;uv[v+3]=Vector2.right;
                 triangles[t]=v;triangles[t+1]=v+1;triangles[t+2]=v+2;triangles[t+3]=v;triangles[t+4]=v+2;triangles[t+5]=v+3;
-                var colour=new Color(.43f+.30f*driftSeeds[i].z,.78f,.69f,.16f+.44f*(float)rng.NextDouble());
+                var colour=new Color(.43f+.30f*driftSeeds[i].z,.78f,.69f,.13f+.37f*(float)rng.NextDouble());
                 for(int k=0;k<4;k++)colours[v+k]=colour;
             }
             drift.vertices=driftVertices;drift.uv=uv;drift.triangles=triangles;drift.colors=colours;
             surfaces=new[]{Create("Freshwater distance field",backdrop,optics,parent),
                 Create("Offline-only broad underwater terrain",terrain,substrate,parent),
                 Create("Foreground and distant suspended particles",drift,particle,parent)};
+            leftGrass=FaziHabitatArt.Foreground(false);rightGrass=FaziHabitatArt.Foreground(true);
+            sidePlants=new[]{Create("Offline freshwater foreground left",leftGrass,substrate,parent),
+                Create("Offline freshwater foreground right",rightGrass,substrate,parent)};
             Hide();
         }
         static Renderer Create(string title,Mesh mesh,Material mat,Transform parent)
@@ -58,7 +62,10 @@ namespace FaziRiver.AR
             return renderer;
         }
         public void Hide()
-        {foreach(var renderer in surfaces)renderer.enabled=false;}
+        {
+            foreach(var renderer in surfaces)renderer.enabled=false;
+            foreach(var renderer in sidePlants)renderer.enabled=false;
+        }
         public void Tick(Camera cam,bool offline,float alpha,Vector3 origin,Vector3 up,float time)
         {
             if(!cam || alpha<.005f){Hide();return;}
@@ -79,7 +86,7 @@ namespace FaziRiver.AR
                 var seed=driftSeeds[i];float driftX=Mathf.Repeat(seed.x+time*(.009f+.008f*seed.y),1);
                 var point=origin+axis*((driftX-.5f)*span)+across*((seed.y-.5f)*span*1.65f)
                     +up*(Mathf.Lerp(-.24f,.19f,seed.z)+Mathf.Sin(i*2.42f+time*.61f)*.016f);
-                float size=Mathf.Lerp(.0012f,.0058f,seed.x*seed.x)*(offline?1:.65f);
+                float size=Mathf.Lerp(.0010f,.0047f,seed.x*seed.x)*(offline?1:.63f);
                 var right=cam.transform.right*size;var vertical=cam.transform.up*(size*.70f);
                 int v=i*4;
                 driftVertices[v]=point-right-vertical;driftVertices[v+1]=point-right+vertical;
@@ -93,6 +100,13 @@ namespace FaziRiver.AR
             {
                 surfaces[i].enabled=i!=1 || offline;
                 surfaces[i].SetPropertyBlock(props);
+            }
+            for(int i=0;i<sidePlants.Length;i++)
+            {
+                var renderer=sidePlants[i];renderer.enabled=offline;
+                if(!offline)continue;
+                FaziHabitatArt.PlaceForeground(renderer.transform,cam,i!=0);
+                renderer.SetPropertyBlock(props);
             }
         }
         internal static float Floor(float x,float z)
@@ -139,39 +153,18 @@ namespace FaziRiver.AR
                 foreach(int t in rockTriangles)tris.Add(at+t);
             }
             Object.Destroy(rock);
-            // Small freshwater grass clumps close to the substrate, never out of the water.
-            for(int i=0;i<31;i++)
-            {
-                float x=((float)random.NextDouble()-.5f)*6.8f;
-                float z=-.25f+(float)random.NextDouble()*5.2f;
-                if(Mathf.Abs(x)<.36f && z<.16f)continue;
-                for(int n=0;n<5;n++)
-                {
-                    float angle=n*2.39996f+i*.85f;
-                    var side=new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
-                    var forward=Vector3.Cross(side,Vector3.up);
-                    var basePoint=new Vector3(x,Floor(x,z)-.012f,z)+side*n*.011f;
-                    float tall=.054f+(float)random.NextDouble()*.127f;
-                    int at=verts.Count;
-                    verts.Add(basePoint-side*.009f);verts.Add(basePoint+side*.009f);
-                    var mid=basePoint+Vector3.up*(tall*.62f)+forward*(tall*.27f);
-                    verts.Add(mid+side*.007f);verts.Add(mid-side*.007f);
-                    verts.Add(basePoint+Vector3.up*tall+forward*(tall*.64f));
-                    for(int k=0;k<5;k++)
-                    {
-                        tex.Add(new Vector2(x,z+k*.026f));
-                        colors.Add(Color.Lerp(new Color(.17f,.31f,.16f,1),new Color(.40f,.57f,.27f,1),k/4f));
-                    }
-                    tris.AddRange(new[]{at,at+1,at+2,at,at+2,at+3,at+3,at+2,at+4});
-                }
-            }
-            var mesh=new Mesh{name="Open freshwater terrain with scattered cobbles"};
-            mesh.SetVertices(verts);mesh.SetUVs(0,tex);mesh.SetColors(colors);mesh.SetTriangles(tris,0);mesh.RecalculateNormals();mesh.RecalculateBounds();
+            var plantUV=new List<Vector2>(verts.Count);
+            for(int i=0;i<verts.Count;i++)plantUV.Add(Vector2.zero);
+            FaziHabitatArt.AddDistantPlants(verts,tex,plantUV,colors,tris);
+            FaziHabitatArt.AddSiltObjects(verts,tex,plantUV,colors,tris);
+            var mesh=new Mesh{name="Freshwater bed with cobbles, swaying grass, leaf litter and spiral shells"};
+            mesh.SetVertices(verts);mesh.SetUVs(0,tex);mesh.SetUVs(1,plantUV);mesh.SetColors(colors);mesh.SetTriangles(tris,0);
+            mesh.RecalculateNormals();mesh.RecalculateBounds();
             return mesh;
         }
         public void Dispose()
         {
-            foreach(var mesh in new[]{backdrop,terrain,drift})if(mesh)Object.Destroy(mesh);
+            foreach(var mesh in new[]{backdrop,terrain,drift,leftGrass,rightGrass})if(mesh)Object.Destroy(mesh);
             foreach(var mat in new[]{optics,substrate,particle})if(mat)Object.Destroy(mat);
         }
     }

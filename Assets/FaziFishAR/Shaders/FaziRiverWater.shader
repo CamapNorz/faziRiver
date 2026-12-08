@@ -55,7 +55,7 @@ Shader "FaziRiver/FlowingWater"
                     return half4(i.color.rgb,mark*i.color.a*_Fade*lerp(.48,1,_Immersive));
                 }
                 float2 uv=i.uv;
-                float viewAspect=lerp(_FrameAspect,_ScreenParams.x/max(_ScreenParams.y,1),_FullViewOptics);
+                float viewAspect=_FrameAspect; // camera pane, not the full desktop window
                 float2 p=float2((uv.x-.41)*viewAspect,uv.y-1.21);
                 // Filtered bands from an off-frame sun, not bright pipes placed in the scene.
                 float rayAngle=atan2(p.x,-p.y);
@@ -69,9 +69,9 @@ Shader "FaziRiver/FlowingWater"
                 float transmission=exp(-max(0,-p.y)*2.48);
                 float scatter=cone*transmission*(.36+.64*depth);
                 half3 dark=half3(.006,.028,.035);
-                half3 mist=half3(.028,.185,.184);
+                half3 mist=half3(.026,.184,.192);
                 half3 scene=lerp(dark,mist,pow(depth,1.35));
-                scene+=half3(.13,.31,.24)*scatter*(.54+.76*rays);
+                scene+=half3(.145,.322,.25)*scatter*(.54+.76*rays);
                 float fine=frac(sin(dot(floor(i.positionCS.xy),float2(.06711056,.00583715)))*52.9829189)-.5;
                 scene+=fine*.003;
                 half3 tint=lerp(half3(.045,.28,.27),half3(.24,.61,.51),saturate(scatter*.58+rays*scatter*.36));

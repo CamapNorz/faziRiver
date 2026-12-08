@@ -53,6 +53,7 @@ public static class FaziRiverVerification
                         "atmosphere is behind the fish with a separate foreground drift layer");
                     Check(!owner.previewCamera.orthographic && owner.previewCamera.transform.position.y<FaziLinkedRiver.WaterLevel,
                         "offline perspective is within the water column, not above it");
+                    CheckHabitatArt(river,owner.previewCamera,true);
                     Check(ex.presentations.TrueForAll(p=>p.habitat==null),"old circular pools are no longer instantiated");
                     previousPosition=ex.presentations[0].swimmer.transform.position;
                     Capture("FaziRiver_TwoCards");next=EditorApplication.timeSinceStartup+.35;break;
@@ -95,6 +96,7 @@ public static class FaziRiverVerification
                     ex.habitats=false;next=EditorApplication.timeSinceStartup+.3;break;
                 case 7:
                     foreach(var r in river.surfaces)Check(!r.enabled,"river display toggle works");
+                    CheckHabitatArt(river,owner.previewCamera,false);
                     ex.habitats=true;ex.labels=false;ex.showInfo=false;ex.showSettings=false;
                     Check(errors==0,"zero runtime errors in final integration run");
                     report.AppendLine("PASS "+checks+" checks. Model +X head orientation also requires visual review of FaziFish_ImportedAxes.png. Synthetic tracking, not camera recognition or physical six-card testing.");
@@ -104,6 +106,33 @@ public static class FaziRiverVerification
         }
         catch(Exception e)
         {report.AppendLine("FAIL "+e);File.WriteAllText(Report,report.ToString());SessionState.SetBool("FaziRiverVerify",false);EditorApplication.update-=Tick;Application.logMessageReceived-=Log;Debug.LogException(e);}
+    }
+    static void CheckHabitatArt(FaziLinkedRiver river,Camera cam,bool enabled)
+    {
+        for(int i=0;i<2;i++)
+        {
+            var plant=river.transform.Find(i==0?"Offline freshwater foreground left":"Offline freshwater foreground right");
+            Check(plant && plant.GetComponent<Renderer>().enabled==enabled,"near grass follows offline visual toggle");
+            if(!enabled)continue;
+            var mesh=plant.GetComponent<MeshFilter>().sharedMesh;
+            Check(mesh.vertexCount>=280 && mesh.uv2.Length==mesh.vertexCount,"near grass has rooted tip deformation");
+            float reach=i==0?float.NegativeInfinity:float.PositiveInfinity;
+            foreach(var vertex in mesh.vertices)
+            {
+                // Allow the shader's maximum XZ sway in either direction.
+                var edge=vertex+new Vector3(i==0?.018f:-.018f,0,.037f);
+                float x=cam.WorldToViewportPoint(plant.TransformPoint(edge)).x;
+                reach=i==0?Mathf.Max(reach,x):Mathf.Min(reach,x);
+            }
+            Check(i==0?reach<.34f:reach>.66f,"near plants preserve the middle fish corridor");
+        }
+        if(enabled)
+        {
+            var bed=river.surfaces[1].GetComponent<MeshFilter>().sharedMesh;
+            Check(bed.vertexCount>14000 && bed.uv2.Length==bed.vertexCount,"distant plants, leaves and shell meshes in the open bed");
+            Check(river.surfaces[2].GetComponent<MeshFilter>().sharedMesh.vertexCount==76*4,
+                "single small drift batch; no opaque effect or additional live geometry");
+        }
     }
     static void CheckWaterDepth(FaziFishExhibit exhibit)
     {

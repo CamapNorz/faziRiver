@@ -27,6 +27,9 @@ namespace FaziRiver.AR
         public string status = "離線預覽 · 尚未啟用攝影機";
         bool ar, subscribed, targetsCreated;
         bool initializing;
+#if FAZI_VUFORIA && UNITY_ANDROID && !UNITY_EDITOR
+        bool permissionPending, scanAfterPermission;
+#endif
         string pendingInitFailure;
         float yaw = 15;
         FaziRiverInterface hud;
@@ -45,6 +48,9 @@ namespace FaziRiver.AR
 
         void Start()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            Screen.orientation=ScreenOrientation.Portrait;
+#endif
             exhibit=GetComponent<FaziFishExhibit>() ?? gameObject.AddComponent<FaziFishExhibit>();
             exhibit.Initialize(this);
             font = Font.CreateDynamicFontFromOSFont(new[]{"Microsoft JhengHei", "Noto Sans CJK TC", "Arial"}, 22);
@@ -77,6 +83,9 @@ namespace FaziRiver.AR
             if(exhibit)exhibit.LeaveSimulation();
             ar = false;
             initializing=false;
+#if FAZI_VUFORIA && UNITY_ANDROID && !UNITY_EDITOR
+            scanAfterPermission=false;
+#endif
             foreach(var f in fish) { f.tracked=false; if(f.augmentation) f.augmentation.SetActive(false); }
             if(exhibit)exhibit.HideAll();
             previewCamera.gameObject.SetActive(true);
@@ -91,11 +100,17 @@ namespace FaziRiver.AR
             if(initializing || ar) return;
             if(string.IsNullOrWhiteSpace(VuforiaConfiguration.Instance.Vuforia.LicenseKey))
             { status = "請先在 Vuforia Configuration 填入 License Key，再啟用 AR。"; return; }
+            if(!arCamera) { status = "ARCamera 尚未建立，請執行 Tools > Fazi Fish AR > Build Scene。"; return; }
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if(!CheckOrRequestCamera()) return;
+#else
             if(WebCamTexture.devices.Length == 0)
             { status = "尚未找到電腦攝影機；手機接成 Webcam 後再試。"; return; }
-            if(!arCamera) { status = "ARCamera 尚未建立，請執行 Tools > Fazi Fish AR > Build Scene。"; return; }
+#endif
+#if UNITY_EDITOR_WIN
             if(!FaziVuforiaEditorDriver.EnsureLoaded(out string driverError))
             { status="Vuforia 驅動載入失敗："+driverError; Debug.LogError(status); return; }
+#endif
             VuforiaConfiguration.Instance.Vuforia.MaxSimultaneousImageTargets=fish.Length;
             if(!subscribed)
             {
@@ -128,6 +143,31 @@ namespace FaziRiver.AR
             foreach(var f in fish)f.preview.SetActive(false);
             exhibit.StartSimulation();
         }
+#if FAZI_VUFORIA && UNITY_ANDROID && !UNITY_EDITOR
+        bool CheckOrRequestCamera()
+        {
+            const string camera = UnityEngine.Android.Permission.Camera;
+            if(UnityEngine.Android.Permission.HasUserAuthorizedPermission(camera))return true;
+            scanAfterPermission=true;
+            if(permissionPending)return false;
+            permissionPending=true;
+            status="請允許使用攝影機來掃描圖卡。";
+            var request=new UnityEngine.Android.PermissionCallbacks();
+            request.PermissionGranted+=name=>{
+                if(!this || name!=camera)return;
+                permissionPending=false;
+                bool scan=scanAfterPermission;scanAfterPermission=false;
+                if(scan)EnterAR();
+            };
+            request.PermissionDenied+=name=>{
+                if(!this || name!=camera)return;
+                permissionPending=false;scanAfterPermission=false;
+                status="未允許使用攝影機。請到系統設定開啟，或使用離線圖鑑。";
+            };
+            UnityEngine.Android.Permission.RequestUserPermission(camera,request);
+            return false;
+        }
+#endif
 #if FAZI_VUFORIA
         void Initialized(VuforiaInitError error)
         {
