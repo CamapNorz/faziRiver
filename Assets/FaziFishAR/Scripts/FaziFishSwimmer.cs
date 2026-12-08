@@ -18,6 +18,10 @@ namespace FaziRiver.AR
         readonly List<DeformedMesh> meshes=new List<DeformedMesh>();
         bool initialized;
         float minX, length;
+        Bounds restingBounds;
+        // Cached in swimmer-local space, not renderer world AABBs (which
+        // change with heading). Used only by the linked AR river.
+        public Bounds RestingBounds { get { Initialize(); return restingBounds; } }
 
         class DeformedMesh
         {
@@ -33,6 +37,7 @@ namespace FaziRiver.AR
             if(initialized)return;
             initialized=true;
             float maxX=float.NegativeInfinity;minX=float.PositiveInfinity;
+            bool hasBounds=false;
             foreach(var filter in GetComponentsInChildren<MeshFilter>(true))
             {
                 var source=filter.sharedMesh;
@@ -50,9 +55,12 @@ namespace FaziRiver.AR
                     data.points[i]=data.toRoot.MultiplyPoint3x4(data.points[i]);
                     data.normals[i]=data.normalToRoot.MultiplyVector(data.normals[i]).normalized;
                     minX=Mathf.Min(minX,data.points[i].x);maxX=Mathf.Max(maxX,data.points[i].x);
+                    if(!hasBounds){restingBounds=new Bounds(data.points[i],Vector3.zero);hasBounds=true;}
+                    else restingBounds.Encapsulate(data.points[i]);
                 }
                 filter.sharedMesh=data.copy;meshes.Add(data);
             }
+            if(!hasBounds){minX=-.05f;maxX=.05f;restingBounds=new Bounds(Vector3.zero,new Vector3(.1f,.03f,.03f));}
             length=Mathf.Max(.0001f,maxX-minX);
         }
         public void EvaluateAt(float time)

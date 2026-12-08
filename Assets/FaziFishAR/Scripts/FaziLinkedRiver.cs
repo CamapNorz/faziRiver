@@ -1,10 +1,9 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace FaziRiver.AR
 {
-    // One continuous, open river. The tracked cards are spatial control points.
+    // Cards guide the fish without drawing their path as a physical container.
     [DefaultExecutionOrder(150)]
     public sealed class FaziLinkedRiver : MonoBehaviour
     {
@@ -20,51 +19,57 @@ namespace FaziRiver.AR
         FaziFishExhibit exhibit;
         readonly List<int> candidates=new List<int>();
         readonly List<Vector3> knots=new List<Vector3>();
-        readonly List<Material> materials=new List<Material>();
         readonly Dictionary<FaziFishExhibit.Presentation,SwimState> swimmers=new Dictionary<FaziFishExhibit.Presentation,SwimState>();
-        Mesh bed,water,rocks,rockTemplate;
+        FaziUnderwaterAtmosphere atmosphere;
         MaterialPropertyBlock block;
-        float rebuildAt,reorderAt,lastLoop;
+        float reorderAt,lastLoop;
+        // Behaviour envelope in the centreline reference plane. These limits
+        // don't represent rendered planes or ribbons in the AR camera.
+        public const float WaterLevel=.038f;
+        public const float SwimFloor=-.169f;
+        const float LaneRatio=.38f;
+        static readonly float[] Speed={.034f,.042f,.029f,.024f,.032f,.017f};
+        // Geometric separation for the exhibit, not real species depth data.
+        static readonly float[] DepthLane={.69f,.62f,.52f,.18f,.47f,.11f};
         int mask=-1;
-        class SwimState { public float distance; }
+        class SwimState { public float distance,scale; }
         public void Initialize(FaziFishARController owner,FaziFishExhibit presentation)
         {
             controller=owner;exhibit=presentation;block=new MaterialPropertyBlock();
-            bed=new Mesh{name="Continuous sculpted riverbed"};bed.MarkDynamic();
-            water=new Mesh{name="Continuous flowing river surface"};water.MarkDynamic();
-            rocks=new Mesh{name="Combined stream rocks"};rocks.MarkDynamic();
-            rockTemplate=FaziRiverHabitat.RockMesh();
-            var bedShader=Resources.Load<Shader>("FaziRiverGravel");
-            var bm=new Material(bedShader){name="Sand, gravel and raised banks"};bm.SetColor("_BaseColor",new Color(.61f,.52f,.39f,1));materials.Add(bm);
-            var wm=new Material(owner.habitatWaterShader){name="Directional stream flow"};wm.SetColor("_BaseColor",new Color(.09f,.27f,.43f,.62f));materials.Add(wm);
-            var rm=new Material(Shader.Find("Universal Render Pipeline/Lit")){name="Wet river rocks"};rm.SetColor("_BaseColor",new Color(.37f,.36f,.33f));rm.SetFloat("_Smoothness",.3f);FaziFishExhibit.MakeTransparent(rm);materials.Add(rm);
-            surfaces=new[]{Surface("Riverbed and two banks",bed,bm),Surface("Flowing channel",water,wm),Surface("Stream rocks",rocks,rm)};
-            SetVisible(false,0);
-        }
-        Renderer Surface(string label,Mesh mesh,Material mat)
-        {
-            var obj=new GameObject(label,typeof(MeshFilter),typeof(MeshRenderer));obj.transform.SetParent(transform,false);
-            obj.GetComponent<MeshFilter>().sharedMesh=mesh;var r=obj.GetComponent<Renderer>();r.sharedMaterial=mat;r.shadowCastingMode=ShadowCastingMode.Off;return r;
+            atmosphere=new FaziUnderwaterAtmosphere(transform,owner.habitatWaterShader,Resources.Load<Shader>("FaziRiverGravel"));
+            surfaces=atmosphere.surfaces;
         }
         public void Tick(bool active,float time)
         {
             if(!controller)return;
-            if(!active){SetVisible(false,0);VisibleCardCount=0;return;}
+            if(!active){SetVisible(false,0);VisibleCardCount=0;swimmers.Clear();lastLoop=0;return;}
             BuildPath();
             float alpha=0;foreach(var p in exhibit.presentations)alpha=Mathf.Max(alpha,p.alpha);
             if(centreline.Count<2){SetVisible(false,0);return;}
-            if(Time.unscaledTime>=rebuildAt){BuildGeometry();rebuildAt=Time.unscaledTime+.10f;}
             AnimateFish(time);
-            SetVisible(exhibit.habitats,alpha);
+            if(!exhibit.habitats){SetVisible(false,0);return;}
+            bool offline=exhibit.simulating;
+            var cam=offline?controller.previewCamera:controller.arCamera?controller.arCamera.GetComponent<Camera>():null;
+            atmosphere.Tick(cam,offline,alpha,Sample(length*.5f,out _),up,time);
+            if(cam)TintFish(cam,offline);
         }
         public void SetVisible(bool enabled,float alpha)
+        {if(!enabled || alpha<.005f)atmosphere?.Hide();}
+        void TintFish(Camera cam,bool offline)
         {
-            if(surfaces==null)return;
-            foreach(var r in surfaces)
+            foreach(var p in exhibit.presentations)
             {
-                r.enabled=enabled && alpha>.005f;
-                block.Clear();block.SetFloat("_Fade",alpha);
-                var c=r.sharedMaterial.GetColor("_BaseColor");c.a*=alpha;block.SetColor("_BaseColor",c);r.SetPropertyBlock(block);
+                if(!p.hasPose || p.alpha<=0)continue;
+                float distance=Vector3.Dot(p.swimmer.transform.position-cam.transform.position,cam.transform.forward);
+                float depth=Mathf.InverseLerp(.33f,offline?1.60f:.85f,distance);
+                float tint=Mathf.Lerp(.13f,offline?.48f:.32f,depth);
+                for(int i=0;i<p.renderers.Length;i++)for(int m=0;m<p.baseColors[i].Length;m++)
+                {
+                    var source=p.baseColors[i][m];
+                    var colour=Color.Lerp(source,new Color(source.r*.51f,source.g*.84f,source.b*.88f,source.a),tint);
+                    colour.a*=p.alpha;
+                    block.Clear();block.SetColor("_BaseColor",colour);p.renderers[i].SetPropertyBlock(block,m);
+                }
             }
         }
         void BuildPath()
@@ -164,39 +169,70 @@ namespace FaziRiver.AR
         }
         float Inset=>Mathf.Min(halfWidth*1.15f,length*.24f);
         float SwimLength=>Mathf.Max(.01f,length-2*Inset);
-        public float LoopLength=>2*SwimLength+2*Mathf.PI*halfWidth*.48f;
+        float NearTurnRadius=>WidthAt(Inset)*LaneRatio;
+        float FarTurnRadius=>WidthAt(length-Inset)*LaneRatio;
+        public float LoopLength=>distances.Count<2?0:2*SwimLength+Mathf.PI*(NearTurnRadius+FarTurnRadius);
         float WidthAt(float distance)
         {
             int hi=distances.BinarySearch(Mathf.Clamp(distance,0,length));if(hi<0)hi=~hi;hi=Mathf.Clamp(hi,1,distances.Count-1);
             return Mathf.Lerp(widths[hi-1],widths[hi],Mathf.InverseLerp(distances[hi-1],distances[hi],distance));
         }
-        public Vector3 LoopPoint(float distance)
+        public Vector3 LoopPoint(float distance){return LoopPoint(distance,out _);}
+        Vector3 LoopPoint(float distance,out float width)
         {
-            float radius=halfWidth*.48f,arc=Mathf.PI*radius;distance=Mathf.Repeat(distance,LoopLength);
+            width=halfWidth;
+            if(distances.Count<2)return Vector3.zero;
+            float near=NearTurnRadius,far=FarTurnRadius;
+            distance=Mathf.Repeat(distance,LoopLength);
             Vector3 tangent,centre;
-            if(distance<SwimLength){centre=Sample(Inset+distance,out tangent);return centre+Vector3.Cross(up,tangent)*(WidthAt(Inset+distance)*.48f);}
+            if(distance<SwimLength)
+            {
+                float axis=Inset+distance;centre=Sample(axis,out tangent);width=WidthAt(axis);
+                return centre+Vector3.Cross(up,tangent)*(width*LaneRatio);
+            }
             distance-=SwimLength;
-            if(distance<arc){centre=Sample(length-Inset,out tangent);float a=distance/radius;return centre+Vector3.Cross(up,tangent)*(radius*Mathf.Cos(a))+tangent*(radius*Mathf.Sin(a));}
-            distance-=arc;
-            if(distance<SwimLength){centre=Sample(length-Inset-distance,out tangent);return centre-Vector3.Cross(up,tangent)*(WidthAt(length-Inset-distance)*.48f);}
-            distance-=SwimLength;centre=Sample(Inset,out tangent);float angle=distance/radius;
-            return centre-Vector3.Cross(up,tangent)*(radius*Mathf.Cos(angle))-tangent*(radius*Mathf.Sin(angle));
+            if(distance<Mathf.PI*far)
+            {
+                centre=Sample(length-Inset,out tangent);width=far/LaneRatio;
+                float angle=distance/far;return centre+Vector3.Cross(up,tangent)*(far*Mathf.Cos(angle))+tangent*(far*Mathf.Sin(angle));
+            }
+            distance-=Mathf.PI*far;
+            if(distance<SwimLength)
+            {
+                float axis=length-Inset-distance;centre=Sample(axis,out tangent);width=WidthAt(axis);
+                return centre-Vector3.Cross(up,tangent)*(width*LaneRatio);
+            }
+            distance-=SwimLength;centre=Sample(Inset,out tangent);width=near/LaneRatio;
+            float turn=distance/near;return centre-Vector3.Cross(up,tangent)*(near*Mathf.Cos(turn))-tangent*(near*Mathf.Sin(turn));
+        }
+        // Fit actual fin-to-fin bounds between riverbed and surface. The source
+        // augmentations have a built-in lift, so their object pivot isn't the
+        // same point as the centre of the fish mesh.
+        public static float ScaleForDepth(Bounds bounds,float preferredWorldScale)
+        {
+            return Mathf.Min(preferredWorldScale,(WaterLevel-SwimFloor-.014f)/Mathf.Max(.001f,bounds.size.y));
+        }
+        public static float HeightUnderSurface(Bounds bounds,float worldScale,float lane)
+        {
+            float bottom=SwimFloor+.006f-bounds.min.y*worldScale;
+            float top=WaterLevel-.008f-bounds.max.y*worldScale;
+            return Mathf.Lerp(bottom,Mathf.Max(bottom,top),Mathf.Clamp01(lane));
         }
         void AnimateFish(float time)
         {
             float loop=LoopLength;if(loop<.01f)return;
             for(int i=0;i<exhibit.presentations.Count;i++)
             {
-                var p=exhibit.presentations[i];if(!p.hasPose || p.alpha<=0)continue;
+                var p=exhibit.presentations[i];if(!p.hasPose || p.alpha<=0){swimmers.Remove(p);continue;}
                 if(!swimmers.TryGetValue(p,out var state))
                 {
                     float nearest=float.PositiveInfinity,start=0;
                     for(int n=0;n<centreline.Count;n++){float d=(centreline[n]-p.anchor.position).sqrMagnitude;if(d<nearest){nearest=d;start=distances[n];}}
                     start=Mathf.Clamp(start-Inset,0,SwimLength);
-                    state=new SwimState{distance=i%2==0?start:SwimLength+Mathf.PI*halfWidth*.48f+(SwimLength-start)};swimmers.Add(p,state);
+                    state=new SwimState{distance=i%2==0?start:SwimLength+Mathf.PI*FarTurnRadius+(SwimLength-start),scale=.76f};swimmers.Add(p,state);
                 }
                 else if(lastLoop>.01f)state.distance=state.distance/lastLoop*loop;
-                float speed=new[]{.025f,.021f,.022f,.019f,.023f,.015f}[i]*(1+.12f*Mathf.Sin(time*.35f+i));
+                float speed=Speed[i%Speed.Length]*(1+.20f*Mathf.Sin(time*(.68f+.1f*i)+i));
                 if(exhibit.interactions)
                     foreach(var other in exhibit.presentations)
                     {
@@ -207,71 +243,27 @@ namespace FaziRiver.AR
                     }
                 state.distance=Mathf.Repeat(state.distance+Time.deltaTime*speed,loop);
                 var direction=(LoopPoint(state.distance+.002f)-LoopPoint(state.distance-.002f)).normalized;
-                float hover=i==5?.062f:.083f;
+                var position=LoopPoint(state.distance,out float laneWidth);
+                var bounds=p.swimmer.RestingBounds;
+                var swimmer=p.swimmer.transform;
+                float parentScale=Mathf.Max(.001f,swimmer.parent?swimmer.parent.lossyScale.y:1);
+                // Smooth only the small fit adjustment at very narrow bends;
+                // keep each fish's original shape and leave the preview alone.
+                float desired=.82f*Mathf.Lerp(.72f,1,Mathf.InverseLerp(.033f,.08f,laneWidth));
+                state.scale=Mathf.Lerp(state.scale,desired,1-Mathf.Exp(-Time.deltaTime*5));
+                float worldScale=ScaleForDepth(bounds,state.scale*parentScale);
+                swimmer.localScale=Vector3.one*(worldScale/parentScale);
+                float lane=DepthLane[i%DepthLane.Length]+.10f*Mathf.Sin(time*(.75f+i*.092f)+i*1.79f);
+                float elevation=HeightUnderSurface(bounds,worldScale,exhibit.simulating?lane:Mathf.Lerp(.55f,.84f,lane));
+                var rotation=FaziFishSwimmer.HeadRotation(direction,up);
+                // Counter the original imported mesh's off-centre X/Z pivot.
+                var horizontalCentre=new Vector3(bounds.center.x,0,bounds.center.z);
                 p.swimmer.followPath=false;
-                p.swimmer.transform.SetPositionAndRotation(LoopPoint(state.distance)+up*(hover+.002f*Mathf.Sin(time*.8f+i)),FaziFishSwimmer.HeadRotation(direction,up));
-                p.swimmer.activity=.8f;
+                swimmer.SetPositionAndRotation(position+up*elevation-rotation*(horizontalCentre*worldScale),rotation);
+                p.swimmer.activity=.69f+.23f*Mathf.Sin(time*(1.17f+.08f*i)+i);
             }
             lastLoop=loop;
         }
-        void BuildGeometry()
-        {
-            var bv=new List<Vector3>();var bu=new List<Vector2>();var bc=new List<Color>();var bt=new List<int>();
-            var wv=new List<Vector3>();var wu=new List<Vector2>();var wt=new List<int>();
-            float[] cross={-1.6f,-1.25f,-1,-.82f,0,.82f,1,1.25f,1.6f};
-            float[] height={0,.012f,.006f,-.008f,-.015f,-.008f,.006f,.012f,0};
-            for(int i=0;i<centreline.Count;i++)
-            {
-                Sample(distances[i],out var tangent);Vector3 side=Vector3.Cross(up,tangent);float width=widths[i]*(1+.045f*Mathf.Sin(distances[i]*23));
-                for(int j=0;j<cross.Length;j++)
-                {
-                    float asymmetry=1+.05f*Mathf.Sin(distances[i]*31+j*.75f)*Mathf.Abs(cross[j]);
-                    bv.Add(centreline[i]+side*(cross[j]*width*asymmetry)+up*(height[j]+.0015f*Mathf.Sin(distances[i]*97+j)));bu.Add(new Vector2(cross[j]*width,distances[i]));
-                    bc.Add(Color.Lerp(new Color(.52f,.50f,.46f),Color.white,Mathf.Abs(cross[j])*.55f));
-                    if(i>0 && j>0)Quad(bt,bv,(i-1)*9+j-1,(i-1)*9+j,i*9+j,i*9+j-1);
-                }
-                wv.Add(centreline[i]-side*width+up*.002f);wv.Add(centreline[i]+side*width+up*.002f);
-                wu.Add(new Vector2(-1,distances[i]));wu.Add(new Vector2(1,distances[i]));
-                if(i>0)Quad(wt,wv,(i-1)*2,(i-1)*2+1,i*2+1,i*2);
-            }
-            // Open upstream/downstream cross-sections: no circular basin caps.
-            bed.Clear();bed.SetVertices(bv);bed.SetUVs(0,bu);bed.SetColors(bc);bed.SetTriangles(bt,0);bed.RecalculateNormals();bed.RecalculateBounds();
-            water.Clear();water.SetVertices(wv);water.SetUVs(0,wu);water.SetTriangles(wt,0);water.RecalculateBounds();
-            var combine=new List<CombineInstance>();var rng=new System.Random(8701);
-            int count=Mathf.Clamp(Mathf.RoundToInt(length*120),32,160);
-            for(int i=0;i<count;i++)
-            {
-                float s=(i+.4f)/count*length;var centre=Sample(s,out var t);var side=Vector3.Cross(up,t);
-                float lateral=(i%2==0?-1:1)*WidthAt(s)*(.95f+(float)rng.NextDouble()*.39f);
-                float size=.004f+(float)rng.NextDouble()*.011f;
-                var pos=centre+side*lateral+up*(.005f+size*.13f);
-                combine.Add(new CombineInstance{mesh=rockTemplate,transform=Matrix4x4.TRS(pos,Quaternion.LookRotation(t,up)*Quaternion.Euler(0,i*137,0),new Vector3(size,size*.55f,size*.85f))});
-            }
-            rocks.Clear();rocks.CombineMeshes(combine.ToArray());
-        }
-        void Quad(List<int> triangles,List<Vector3> vertices,int a,int b,int c,int d)
-        {
-            if(Vector3.Dot(Vector3.Cross(vertices[b]-vertices[a],vertices[c]-vertices[a]),up)>0)triangles.AddRange(new[]{a,b,c,a,c,d});
-            else triangles.AddRange(new[]{a,c,b,a,d,c});
-        }
-        void AddCap(bool end,List<Vector3> bv,List<Vector2> bu,List<Color> bc,List<int> bt,List<Vector3> wv,List<Vector2> wu,List<int> wt)
-        {
-            var centre=Sample(end?length:0,out var t);var side=Vector3.Cross(up,t);var forward=t*(end?1:-1);
-            float[] radii={0,.82f,1,1.25f,1.6f};float[] heights={-.022f,-.012f,.022f,.035f,0};int start=bv.Count;
-            for(int ring=0;ring<5;ring++)for(int n=0;n<=24;n++)
-            {
-                float a=n*Mathf.PI/24;var offset=side*Mathf.Cos(a)+forward*Mathf.Sin(a);
-                bv.Add(centre+offset*(radii[ring]*halfWidth)+up*heights[ring]);bu.Add(new Vector2(Mathf.Cos(a)*radii[ring]*halfWidth,(end?length:0)+Vector3.Dot(offset,t)*radii[ring]*halfWidth));bc.Add(Color.Lerp(new Color(.52f,.50f,.46f),Color.white,radii[ring]*.55f));
-                if(ring>0 && n>0)Quad(bt,bv,start+(ring-1)*25+n-1,start+(ring-1)*25+n,start+ring*25+n,start+ring*25+n-1);
-            }
-            int origin=wv.Count;wv.Add(centre+up*.018f);wu.Add(new Vector2(0,end?length:0));
-            for(int n=0;n<=24;n++)
-            {
-                float a=n*Mathf.PI/24;var offset=side*Mathf.Cos(a)+forward*Mathf.Sin(a);
-                wv.Add(centre+offset*halfWidth+up*.018f);wu.Add(new Vector2(Mathf.Cos(a),(end?length:0)+Vector3.Dot(offset,t)*halfWidth));
-                if(n>0)Quad(wt,wv,origin,origin+n,origin+n+1,origin);
-            }
-        }
-        void OnDestroy(){foreach(var m in materials)if(m)Destroy(m);foreach(var mesh in new[]{bed,water,rocks,rockTemplate})if(mesh)Destroy(mesh);}
+        void OnDestroy(){atmosphere?.Dispose();}
     }
 }

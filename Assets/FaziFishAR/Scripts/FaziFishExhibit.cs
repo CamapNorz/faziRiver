@@ -37,7 +37,7 @@ namespace FaziRiver.AR
         float scale=1,w,h; Vector2 infoScroll;
         Rect infoRegion,settingsRegion;
         Rect originalCameraRect;Vector3 originalCameraPosition;Quaternion originalCameraRotation;
-        bool originalOrthographic;float originalOrthoSize;
+        bool originalOrthographic;float originalOrthoSize,originalFov;
         Color ink=new Color(.035f,.055f,.10f,.97f),panel=new Color(.055f,.082f,.14f,.97f);
         Color accent=new Color(.21f,.43f,.83f),amber=new Color(.98f,.73f,.39f);
         public void Initialize(FaziFishARController owner)
@@ -47,7 +47,7 @@ namespace FaziRiver.AR
             FaziRiverHabitat.WaterShader=owner.habitatWaterShader;
             font=Font.CreateDynamicFontFromOSFont(new[]{"Microsoft JhengHei","Noto Sans CJK TC","Arial"},22);
             var cam=controller.previewCamera;originalCameraRect=cam.rect;originalCameraPosition=cam.transform.position;
-            originalCameraRotation=cam.transform.rotation;originalOrthographic=cam.orthographic;originalOrthoSize=cam.orthographicSize;
+            originalCameraRotation=cam.transform.rotation;originalOrthographic=cam.orthographic;originalOrthoSize=cam.orthographicSize;originalFov=cam.fieldOfView;
             foreach(var f in owner.fish)Ensure(f);
             var riverObject=new GameObject("Linked river - tracked cards form one channel");
             river=riverObject.AddComponent<FaziLinkedRiver>();river.Initialize(owner,this);
@@ -174,8 +174,7 @@ namespace FaziRiver.AR
         public void StartSimulation()
         {
             simulating=true;showInfo=false;showSettings=false;
-            var cam=controller.previewCamera;cam.rect=new Rect(0,0,1,1);cam.orthographic=true;cam.orthographicSize=.36f;
-            cam.transform.position=new Vector3(0,.65f,-.8f);cam.transform.LookAt(new Vector3(0,.045f,0));
+            var cam=controller.previewCamera;cam.rect=new Rect(0,0,1,1);cam.orthographic=false;cam.fieldOfView=47;
             foreach(var f in controller.fish)
             {var obj=new GameObject("Simulated card - "+f.id);simulationSources.Add(obj);Bind(f,obj.transform);}
             SetSimulationCount(simulationCount);
@@ -189,14 +188,20 @@ namespace FaziRiver.AR
         {
             if(simulationSources.Count<6)return;
             for(int i=0;i<6;i++)simulationSources[i].transform.position=simulationCount==2 ? new Vector3((i-.5f)*cardSpacing,0,Mathf.Sin(i*2)*.045f):new Vector3((i%3-1)*cardSpacing,0,(i<3?.19f:-.19f));
-            controller.previewCamera.orthographicSize=simulationCount==2?.31f:Mathf.Max(.45f,cardSpacing*1.45f);
+            var cam=controller.previewCamera;
+            float halfWidth=simulationCount==2?cardSpacing*.55f+.18f:cardSpacing+.19f;
+            float fit=halfWidth/(Mathf.Tan(cam.fieldOfView*.5f*Mathf.Deg2Rad)*Mathf.Max(.3f,cam.aspect));
+            float distance=Mathf.Max(simulationCount==2?.59f:.84f,fit+.04f);
+            // The lens is inside the water, close to the fish eye line.
+            cam.transform.position=new Vector3(.015f,-.015f,-distance);
+            cam.transform.LookAt(new Vector3(0,-.079f,.06f));
         }
         public void LeaveSimulation()
         {
             if(!simulating)return;simulating=false;
             foreach(var obj in simulationSources)if(obj)Destroy(obj);simulationSources.Clear();
             foreach(var p in presentations)p.source=null;
-            var cam=controller.previewCamera;cam.rect=originalCameraRect;cam.transform.SetPositionAndRotation(originalCameraPosition,originalCameraRotation);cam.orthographic=originalOrthographic;cam.orthographicSize=originalOrthoSize;
+            var cam=controller.previewCamera;cam.rect=originalCameraRect;cam.transform.SetPositionAndRotation(originalCameraPosition,originalCameraRotation);cam.orthographic=originalOrthographic;cam.orthographicSize=originalOrthoSize;cam.fieldOfView=originalFov;
         }
         public void FocusFish(int index){focus=index;showInfo=true;showSettings=false;infoScroll=Vector2.zero;if(!controller.IsAR)controller.SelectFish(index);}
         Rect R(float x,float y,float width,float height)=>new Rect(x*scale,y*scale,width*scale,height*scale);

@@ -44,8 +44,15 @@ public static class FaziRiverVerification
                     owner.EnterSimulation();ex.labels=false;ex.cardSpacing=.32f;ex.SetSimulationCount(2);next=EditorApplication.timeSinceStartup+1.3;break;
                 case 1:
                     Check(owner.TrackedCount==2 && river.VisibleCardCount==2,"two cards share one river");
-                    Check(river.surfaces.Length==3 && river.surfaces[1].enabled,"one continuous water renderer, bank renderer and combined rock renderer");
+                    Check(river.surfaces.Length==3 && System.Array.TrueForAll(river.surfaces,r=>r.enabled),
+                        "one backdrop, one broad offline terrain and one drift batch");
                     Check(river.length>.40f,"open channel extends through both cards");
+                    CheckWaterDepth(ex);
+                    var queue=ex.presentations[0].renderers[0].sharedMaterial.renderQueue;
+                    Check(river.surfaces[0].sharedMaterial.renderQueue<queue && river.surfaces[2].sharedMaterial.renderQueue>queue,
+                        "atmosphere is behind the fish with a separate foreground drift layer");
+                    Check(!owner.previewCamera.orthographic && owner.previewCamera.transform.position.y<FaziLinkedRiver.WaterLevel,
+                        "offline perspective is within the water column, not above it");
                     Check(ex.presentations.TrueForAll(p=>p.habitat==null),"old circular pools are no longer instantiated");
                     previousPosition=ex.presentations[0].swimmer.transform.position;
                     Capture("FaziRiver_TwoCards");next=EditorApplication.timeSinceStartup+.35;break;
@@ -74,13 +81,14 @@ public static class FaziRiverVerification
                         Check(Vector3.Distance(river.LoopPoint(s-.001f),river.LoopPoint(s+.001f))<.012f,"no jump along sampled route");
                     }
                     Check(Vector3.Distance(river.LoopPoint(0),river.LoopPoint(river.LoopLength))<.00001f,"route wraps continuously without a teleport");
+                    CheckWaterDepth(ex);
                     Capture("FaziRiver_SixCards");next=EditorApplication.timeSinceStartup+.6;break;
                 case 4:
                     owner.SetTracked(owner.fish[0],false);next=EditorApplication.timeSinceStartup+1;break;
                 case 5:
                     Check(owner.TrackedCount==5 && river.VisibleCardCount==5,"lost card removed after fade");
                     Check(!ex.presentations[0].fish.augmentation.activeSelf && ex.presentations[1].fish.augmentation.activeSelf,"one card loss preserves other fish");
-                    Check(river.surfaces[1].enabled,"river remains connected for other cards");
+                    Check(river.surfaces[0].enabled,"depth field remains visible for other cards");
                     owner.SetTracked(owner.fish[0],true);next=EditorApplication.timeSinceStartup+1;break;
                 case 6:
                     Check(river.VisibleCardCount==6,"reacquired card rejoins river");
@@ -96,6 +104,31 @@ public static class FaziRiverVerification
         }
         catch(Exception e)
         {report.AppendLine("FAIL "+e);File.WriteAllText(Report,report.ToString());SessionState.SetBool("FaziRiverVerify",false);EditorApplication.update-=Tick;Application.logMessageReceived-=Log;Debug.LogException(e);}
+    }
+    static void CheckWaterDepth(FaziFishExhibit exhibit)
+    {
+        var river=exhibit.river;
+        var origin=river.centreline[0];
+        var bed=river.surfaces[1].GetComponent<MeshFilter>();
+        var field=river.surfaces[0].GetComponent<MeshFilter>();
+        Check(bed.sharedMesh.bounds.size.x>8 && bed.sharedMesh.bounds.min.y<FaziLinkedRiver.SwimFloor-.06f,
+            "submerged exhibit terrain extends far beyond the card path with no bank, channel or rim");
+        Check(field.sharedMesh.vertexCount==4 &&
+            field.transform.TransformPoint(field.sharedMesh.bounds.center).sqrMagnitude>2,
+            "underwater optics is a distant camera backdrop, not a surface over the fish");
+        foreach(var p in exhibit.presentations)
+        {
+            if(!p.tracked)continue;
+            float roof=float.NegativeInfinity,baseY=float.PositiveInfinity;
+            foreach(var filter in p.swimmer.GetComponentsInChildren<MeshFilter>())
+                foreach(var vertex in filter.sharedMesh.vertices)
+                {
+                    float height=Vector3.Dot(filter.transform.TransformPoint(vertex)-origin,river.up);
+                    roof=Mathf.Max(roof,height);baseY=Mathf.Min(baseY,height);
+                }
+            Check(baseY<=roof && roof<FaziLinkedRiver.WaterLevel-.004f &&
+                baseY>FaziLinkedRiver.SwimFloor, p.fish.id+" entire animated mesh stays under the waterline and above swim floor");
+        }
     }
     static void CheckDeformation(FaziFishSwimmer fish,int index)
     {
@@ -125,6 +158,7 @@ public static class FaziRiverVerification
     [MenuItem("Tools/Fazi Fish AR/Inspect Imported Fish Axes")]
     static void HeadingEvidence()
     {
+        Directory.CreateDirectory("output");
         var original=SceneManager.GetActiveScene();var scene=EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Additive);SceneManager.SetActiveScene(scene);
         RenderTexture rt=null;Texture2D image=null;
         try

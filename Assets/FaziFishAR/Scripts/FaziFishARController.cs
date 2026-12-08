@@ -29,6 +29,7 @@ namespace FaziRiver.AR
         bool initializing;
         string pendingInitFailure;
         float yaw = 15;
+        FaziRiverInterface hud;
         Font font;
         float uiScale=1;
         public bool IsAR => ar;
@@ -169,13 +170,20 @@ namespace FaziRiver.AR
             if(exhibit)exhibit.qualityHint=state.Status==Status.TRACKED ? "辨識中 · 保持圖卡清晰，避免反光。" : "追蹤較弱或已離開畫面 · 請靠近、補足光線並讓完整圖卡入鏡。";
             SetTracked(entry,state.Status == Status.TRACKED || state.Status == Status.EXTENDED_TRACKED);
         }
-        void OnDestroy()
+        void UnbindVuforia()
         {
             if(!subscribed) return;
             VuforiaApplication.Instance.OnVuforiaStarted -= CreateTargets;
             VuforiaApplication.Instance.OnVuforiaInitialized -= Initialized;
         }
 #endif
+        void OnDestroy()
+        {
+            hud?.Dispose();
+#if FAZI_VUFORIA
+            UnbindVuforia();
+#endif
+        }
         public void SetTracked(FishTarget entry,bool tracked)
         {
             entry.tracked=tracked;
@@ -214,7 +222,12 @@ namespace FaziRiver.AR
         void Panel(Rect r, Color color) { var old=GUI.color; GUI.color=color; GUI.DrawTexture(r, Texture2D.whiteTexture); GUI.color=old; }
         void OnGUI()
         {
-            if(exhibit){exhibit.DrawGUI();return;}
+            if(exhibit)
+            {
+                if(hud == null) hud = new FaziRiverInterface(this, exhibit);
+                hud.Draw();
+                return;
+            }
             GUI.color=Color.white;GUI.contentColor=Color.white;GUI.backgroundColor=Color.white;GUI.enabled=true;
             float scale = Mathf.Min(Screen.width/1280f, Screen.height/720f);
             uiScale=scale;Styles();
