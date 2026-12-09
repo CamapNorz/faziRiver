@@ -41,17 +41,21 @@ namespace FaziRiver.AR
         }
         static readonly (string prefix,string english)[] Notices = {
             ("離線預覽","Offline guide. Camera off."),
-            ("請先在 Vuforia Configuration","A Vuforia license is needed for live scanning."),
-            ("ARCamera 尚未建立","Camera setup is incomplete. The offline guide still works."),
+            ("尚未設定掃描","Scan isn't set up. Use Guide or Demo."),
+            ("掃描設定不完整","Scan setup is incomplete. Use Guide or Demo."),
+            ("請先在 Vuforia Configuration","Add the license in Vuforia Configuration."),
+            ("ARCamera 尚未建立","Run Tools > Fazi Fish AR > Build Scene."),
             ("尚未找到電腦攝影機","No webcam found. Connect a camera and try again."),
             ("Vuforia 驅動載入失敗","Camera driver failed. The offline guide still works."),
             ("Vuforia 啟動中","Starting the camera. Keep the whole card in view."),
             ("請將鏡頭朝向圖卡","Point the camera at a fish card."),
-            ("Vuforia SDK 尚未安裝","Live scanning is unavailable. Use the offline guide."),
+            ("Vuforia SDK 尚未安裝","Install the Vuforia SDK to enable live scanning."),
             ("請允許使用攝影機","Allow camera access to scan cards."),
-            ("未允許使用攝影機","Camera denied. Allow access in device Settings."),
-            ("Vuforia 啟動失敗","Live scanning could not start. Reopen the app and retry."),
-            ("圖卡載入失敗","Fish cards could not load. The offline guide still works."),
+            ("未允許使用攝影機","Allow camera access in Settings, or use Guide."),
+            ("掃描啟動失敗","Scan failed. Reopen the app or use Demo."),
+            ("Vuforia 啟動失敗","Vuforia failed to start. Stop Play and retry."),
+            ("圖卡載入失敗。","Cards failed to load. Reopen the app or use Demo."),
+            ("圖卡載入失敗：","Fish cards could not load. The offline guide still works."),
             ("六張圖卡已載入","Fish cards ready. Point the camera at a card."),
             ("追蹤 ","Fish cards are being tracked.")
         };

@@ -99,8 +99,23 @@ namespace FaziRiver.AR
             if(exhibit && exhibit.simulating)EnterPreview();
             if(initializing || ar) return;
             if(string.IsNullOrWhiteSpace(VuforiaConfiguration.Instance.Vuforia.LicenseKey))
-            { status = "請先在 Vuforia Configuration 填入 License Key，再啟用 AR。"; return; }
-            if(!arCamera) { status = "ARCamera 尚未建立，請執行 Tools > Fazi Fish AR > Build Scene。"; return; }
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                status = "尚未設定掃描。可使用圖鑑或多卡示範。";
+#else
+                status = "請先在 Vuforia Configuration 填入 License Key，再啟用 AR。";
+#endif
+                return;
+            }
+            if(!arCamera)
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                status = "掃描設定不完整。可使用圖鑑或多卡示範。";
+#else
+                status = "ARCamera 尚未建立，請執行 Tools > Fazi Fish AR > Build Scene。";
+#endif
+                return;
+            }
 #if UNITY_ANDROID && !UNITY_EDITOR
             if(!CheckOrRequestCamera()) return;
 #else
@@ -133,6 +148,8 @@ namespace FaziRiver.AR
             else if(!targetsCreated) CreateTargets();
             else for(int i=0;i<observers.Count;i++) { exhibit.Bind(fish[i],observers[i].transform); ApplyTracking(fish[i],observers[i].TargetStatus); }
             if(targetsCreated) status = "請將鏡頭朝向圖卡，辨識後顯示對應魚類。";
+#elif UNITY_ANDROID && !UNITY_EDITOR
+            status = "尚未設定掃描。可使用圖鑑或多卡示範。";
 #else
             status = "Vuforia SDK 尚未安裝；離線預覽可正常使用。";
 #endif
@@ -176,7 +193,12 @@ namespace FaziRiver.AR
             if(error != VuforiaInitError.NONE)
             {
                 initializing=false;
+#if UNITY_ANDROID && !UNITY_EDITOR
+                pendingInitFailure="掃描啟動失敗。請重開 App，或使用多卡示範。";
+                Debug.LogWarning("Fazi AR: Vuforia initialization failed ("+error+").");
+#else
                 pendingInitFailure="Vuforia 啟動失敗："+error+"。請停止 Play 後再試。";
+#endif
             }
         }
         void CreateTargets()
@@ -203,7 +225,16 @@ namespace FaziRiver.AR
                 foreach(var webcam in Resources.FindObjectsOfTypeAll<WebCamTexture>())
                     if(webcam.isPlaying)Debug.Log("Fazi AR: camera input="+webcam.width+"x"+webcam.height+"; Game View render="+Screen.width+"x"+Screen.height+".");
             }
-            catch(Exception e) { EnterPreview(); status = "圖卡載入失敗："+e.Message; Debug.LogException(e); }
+            catch(Exception e)
+            {
+                EnterPreview();
+#if UNITY_ANDROID && !UNITY_EDITOR
+                status = "圖卡載入失敗。請重開 App，或使用多卡示範。";
+#else
+                status = "圖卡載入失敗："+e.Message;
+#endif
+                Debug.LogException(e);
+            }
         }
         void ApplyTracking(FishTarget entry, TargetStatus state)
         {
