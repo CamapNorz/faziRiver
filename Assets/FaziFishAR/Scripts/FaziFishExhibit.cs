@@ -25,6 +25,7 @@ namespace FaziRiver.AR
             public Renderer[] renderers;
             public float alpha,lostAt;
             public bool tracked,hasPose;
+            public readonly AndroidPoseStabilizer mobilePose=new AndroidPoseStabilizer();
             public Color[][] baseColors;
         }
         public readonly List<Presentation> presentations=new List<Presentation>();
@@ -84,7 +85,7 @@ namespace FaziRiver.AR
             m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
             m.SetOverrideTag("RenderType","Transparent");m.renderQueue=(int)RenderQueue.Transparent;
         }
-        public void Bind(FishTarget f,Transform target){var p=Ensure(f);p.source=target;p.hasPose=false;}
+        public void Bind(FishTarget f,Transform target){var p=Ensure(f);p.source=target;p.hasPose=false;p.mobilePose.Reset();}
         public void TrackingChanged(FishTarget f,bool tracked)
         {
             var p=Ensure(f);
@@ -93,7 +94,7 @@ namespace FaziRiver.AR
             if(!tracked)p.lostAt=Time.unscaledTime;
             else if(p.source)
             {
-                if(!p.hasPose || p.alpha<.01f){p.anchor.SetPositionAndRotation(p.source.position,p.source.rotation);p.hasPose=true;}
+                if(!p.hasPose || p.alpha<.01f){p.mobilePose.Reset();p.anchor.SetPositionAndRotation(p.source.position,p.source.rotation);p.hasPose=true;}
                 p.fish.augmentation.SetActive(true);
             }
         }
@@ -101,7 +102,7 @@ namespace FaziRiver.AR
         {return Mathf.MoveTowards(alpha,tracked || elapsed<grace?1:0,delta/Mathf.Max(.01f,duration));}
         public void HideAll()
         {
-            foreach(var p in presentations){p.tracked=false;p.alpha=0;p.hasPose=false;p.fish.augmentation.SetActive(false);ApplyAlpha(p);}
+            foreach(var p in presentations){p.tracked=false;p.alpha=0;p.hasPose=false;p.mobilePose.Reset();p.fish.augmentation.SetActive(false);ApplyAlpha(p);}
             if(river)river.SetVisible(false,0);
         }
         void LateUpdate()
@@ -115,20 +116,23 @@ namespace FaziRiver.AR
                 if(p.tracked && p.source)
                 {
                     float dt=Time.unscaledDeltaTime;
-                    float positionBlend=1-Mathf.Exp(-dt/.065f), rotationBlend=positionBlend;
 #if UNITY_ANDROID && !UNITY_EDITOR
-                    if(controller.IsAR && !simulating)
+                    if(controller.IsAR && !simulating && controller.arCamera)
                     {
-                        // Only filter the presentation, never the Vuforia target or camera.
-                        float width=Mathf.Max(.05f,p.fish.printedWidthMetres);
-                        float shift=Vector3.Distance(p.anchor.position,p.source.position)/width;
-                        float turn=Quaternion.Angle(p.anchor.rotation,p.source.rotation);
-                        positionBlend=AdaptivePoseBlend(dt,shift,.02f,.25f,.19f,.045f);
-                        rotationBlend=AdaptivePoseBlend(dt,turn,2f,14f,.22f,.045f);
+                        // Filter relative to the camera so world-origin/camera jitter is not reintroduced at render time.
+                        var camera=controller.arCamera.transform;
+                        var rawPosition=camera.InverseTransformPoint(p.source.position);
+                        var rawRotation=Quaternion.Inverse(camera.rotation)*p.source.rotation;
+                        p.mobilePose.Step(rawPosition,rawRotation,p.fish.printedWidthMetres,dt);
+                        p.anchor.SetPositionAndRotation(camera.TransformPoint(p.mobilePose.Position),camera.rotation*p.mobilePose.Rotation);
                     }
+                    else
 #endif
-                    p.anchor.position=Vector3.Lerp(p.anchor.position,p.source.position,positionBlend);
-                    p.anchor.rotation=Quaternion.Slerp(p.anchor.rotation,p.source.rotation,rotationBlend);
+                    {
+                        float blend=1-Mathf.Exp(-dt/.065f);
+                        p.anchor.position=Vector3.Lerp(p.anchor.position,p.source.position,blend);
+                        p.anchor.rotation=Quaternion.Slerp(p.anchor.rotation,p.source.rotation,blend);
+                    }
                 }
                 if(p.alpha<=0 && !p.tracked)p.fish.augmentation.SetActive(false);
                 p.anchor.localScale=Vector3.one*Mathf.Lerp(.92f,1,p.alpha);
@@ -142,6 +146,63 @@ namespace FaziRiver.AR
         {
             float responsiveness=Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(quiet,moving,error));
             return 1f-Mathf.Exp(-Mathf.Max(0f,dt)/Mathf.Lerp(stableTime,followTime,responsiveness));
+        }
+        // Median of three poses rejects isolated spikes; filter speed, not noisy position error.
+        // Cutoffs are inspired by Casiez et al.'s One Euro filter (doi:10.1145/2207676.2208639).
+        public sealed class AndroidPoseStabilizer
+        {
+            Vector3 newer,older,lastMedian,velocity,angularVelocity;
+            Quaternion newerQ,olderQ,lastMedianQ;
+            bool ready;
+            public Vector3 Position { get; private set; }
+            public Quaternion Rotation { get; private set; }
+            public void Reset() { ready=false; }
+            public void Step(Vector3 raw,Quaternion rawQ,float width,float elapsed)
+            {
+                if(!ready)
+                {
+                    older=newer=lastMedian=Position=raw;
+                    olderQ=newerQ=lastMedianQ=Rotation=rawQ;
+                    velocity=angularVelocity=Vector3.zero;
+                    ready=true;
+                    return;
+                }
+                if(elapsed<=0f)return;
+                float dt=Mathf.Min(elapsed,.075f);
+                Vector3 mid=new Vector3(Median(older.x,newer.x,raw.x),
+                    Median(older.y,newer.y,raw.y),Median(older.z,newer.z,raw.z));
+                Quaternion midQ=MedianRotation(olderQ,newerQ,rawQ);
+                older=newer;olderQ=newerQ;newer=raw;newerQ=rawQ;
+                float velocityBlend=Response(1.35f,dt);
+                velocity=Vector3.Lerp(velocity,(mid-lastMedian)/dt,velocityBlend);
+                Quaternion dq=midQ*Quaternion.Inverse(lastMedianQ);
+                dq.ToAngleAxis(out float degrees,out Vector3 axis);
+                if(degrees>180f)degrees-=360f;
+                Vector3 instantAngular=Mathf.Abs(degrees)<.002f?Vector3.zero:axis*(degrees/dt);
+                angularVelocity=Vector3.Lerp(angularVelocity,instantAngular,velocityBlend);
+                float speed=velocity.magnitude/Mathf.Max(.05f,width);
+                float posCutoff=Mathf.Min(12f,.31f+1.8f*Mathf.Max(0f,speed-.10f));
+                float rotCutoff=Mathf.Min(12f,.22f+.055f*Mathf.Max(0f,angularVelocity.magnitude-11f));
+                Position=Vector3.Lerp(Position,mid,Response(posCutoff,dt));
+                Rotation=Quaternion.Slerp(Rotation,midQ,Response(rotCutoff,dt));
+                lastMedian=mid;lastMedianQ=midQ;
+            }
+            static float Response(float hz,float dt)=>1f-Mathf.Exp(-2f*Mathf.PI*hz*dt);
+            static float Median(float a,float b,float c)=>Mathf.Max(Mathf.Min(a,b),Mathf.Min(Mathf.Max(a,b),c));
+            static Quaternion MedianRotation(Quaternion a,Quaternion b,Quaternion c)
+            {
+                Quaternion inv=Quaternion.Inverse(b);
+                Vector3 before=RotationVector(inv*a), after=RotationVector(inv*c);
+                Vector3 middle=new Vector3(Median(before.x,0,after.x),Median(before.y,0,after.y),Median(before.z,0,after.z));
+                float length=middle.magnitude;
+                return length<.0001f?b:b*Quaternion.AngleAxis(length,middle/length);
+            }
+            static Vector3 RotationVector(Quaternion q)
+            {
+                q.ToAngleAxis(out float angle,out Vector3 axis);
+                if(angle>180f)angle-=360f;
+                return Mathf.Abs(angle)<.0001f?Vector3.zero:axis*angle;
+            }
         }
         void ApplyAlpha(Presentation p)
         {
