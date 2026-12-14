@@ -114,9 +114,21 @@ namespace FaziRiver.AR
                 p.alpha=FadeStep(p.alpha,p.tracked,Time.unscaledTime-p.lostAt,Time.unscaledDeltaTime,graceSeconds,fadeSeconds);
                 if(p.tracked && p.source)
                 {
-                    float blend=1-Mathf.Exp(-Time.unscaledDeltaTime/ .065f);
-                    p.anchor.position=Vector3.Lerp(p.anchor.position,p.source.position,blend);
-                    p.anchor.rotation=Quaternion.Slerp(p.anchor.rotation,p.source.rotation,blend);
+                    float dt=Time.unscaledDeltaTime;
+                    float positionBlend=1-Mathf.Exp(-dt/.065f), rotationBlend=positionBlend;
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    if(controller.IsAR && !simulating)
+                    {
+                        // Only filter the presentation, never the Vuforia target or camera.
+                        float width=Mathf.Max(.05f,p.fish.printedWidthMetres);
+                        float shift=Vector3.Distance(p.anchor.position,p.source.position)/width;
+                        float turn=Quaternion.Angle(p.anchor.rotation,p.source.rotation);
+                        positionBlend=AdaptivePoseBlend(dt,shift,.02f,.25f,.19f,.045f);
+                        rotationBlend=AdaptivePoseBlend(dt,turn,2f,14f,.22f,.045f);
+                    }
+#endif
+                    p.anchor.position=Vector3.Lerp(p.anchor.position,p.source.position,positionBlend);
+                    p.anchor.rotation=Quaternion.Slerp(p.anchor.rotation,p.source.rotation,rotationBlend);
                 }
                 if(p.alpha<=0 && !p.tracked)p.fish.augmentation.SetActive(false);
                 p.anchor.localScale=Vector3.one*Mathf.Lerp(.92f,1,p.alpha);
@@ -124,6 +136,12 @@ namespace FaziRiver.AR
             }
             UpdateSocial();
             river.Tick(controller.IsAR,Time.time);
+        }
+        // Small pose changes settle slowly; deliberate motion catches up quickly.
+        public static float AdaptivePoseBlend(float dt,float error,float quiet,float moving,float stableTime,float followTime)
+        {
+            float responsiveness=Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(quiet,moving,error));
+            return 1f-Mathf.Exp(-Mathf.Max(0f,dt)/Mathf.Lerp(stableTime,followTime,responsiveness));
         }
         void ApplyAlpha(Presentation p)
         {
