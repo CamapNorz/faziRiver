@@ -15,6 +15,14 @@ namespace FaziRiver.AR
         static readonly Color Rule = new Color32(55, 94, 97, 255), Bright = new Color32(111, 232, 208, 255);
         static readonly Color Paper = new Color32(239, 249, 246, 255), Soft = new Color32(177, 216, 208, 255);
         static readonly Color Amber = new Color32(255, 207, 144, 255), AmberBg = new Color32(60, 45, 36, 252);
+#if UNITY_ANDROID && !UNITY_EDITOR
+        const bool AndroidGlass = true;
+#else
+        const bool AndroidGlass = false;
+#endif
+        static readonly Color GlassFace = new Color32(13,51,68,230);
+        static readonly Color GlassEdge = new Color32(154,214,229,165);
+        static readonly Color GlassActive = new Color32(198,240,244,248);
         readonly FaziFishARController owner;
         readonly FaziFishExhibit exhibit;
         readonly Font font, displayFont;
@@ -112,7 +120,7 @@ namespace FaziRiver.AR
             style.normal.textColor = prior;
         }
         string L(string zh, string en) => locale.Text(zh, en);
-        bool Tap(Rect r, string label, bool selected = false, bool strong = false, bool wrap = false)
+        bool Tap(Rect r, string label, bool selected = false, bool strong = false, bool wrap = false, bool glassToggle = false)
         {
             if (r.width < 1 || r.height < 1) return false;
             var e = Event.current;
@@ -130,11 +138,28 @@ namespace FaziRiver.AR
             // Press and hover are state layers, not cuts or changes to hit geometry.
             if (held) face = Color.Lerp(face, ink, .14f);
             else if (hovering) face = Color.Lerp(face, ink, .09f);
-            Patch(r, r.height * .5f, face);
+            if (AndroidGlass)
+            {
+                face = selected && !glassToggle ? GlassActive : strong && !glassToggle ? Bright : GlassFace;
+                ink = selected && !glassToggle || strong && !glassToggle ? Ink : Paper;
+                if (held) face = Color.Lerp(face, ink, .14f);
+                var surface = Inset(r, 2f);
+                Patch(surface, 11f, face);
+                Patch(surface, 11f, GlassEdge, 1f);
+                if (glassToggle)
+                {
+                    var track = At(r.xMax - 52f, r.center.y - 11f, 40f, 22f);
+                    Patch(track, 11f, selected ? new Color32(59,171,184,250) : new Color32(22,43,59,255));
+                    Patch(track, 11f, GlassEdge, 1f);
+                    var knob = At(selected ? track.xMax - 19f : track.x + 3f, track.y + 3f, 16f, 16f);
+                    Patch(knob, 8f, Paper);
+                }
+            }
+            else Patch(r, r.height * .5f, face);
 
             SetButtonTone(ink);
             float textWidth = selected ? button.CalcSize(new GUIContent(label)).x : 0f;
-            bool showCheck = selected && r.width >= textWidth + 28;
+            bool showCheck = !AndroidGlass && selected && r.width >= textWidth + 28;
             Vector2 priorOffset = button.contentOffset;
             bool priorWrap = button.wordWrap;
             button.wordWrap = wrap;
@@ -145,7 +170,7 @@ namespace FaziRiver.AR
                 if (showCheck) SelectionCheck(r, textWidth, ink);
                 if (mobileTouch)
                 {
-                    Label(r, label, button);
+                    Label(AndroidGlass && glassToggle ? At(r.x + 8, r.y, r.width - 62, r.height) : r, label, button);
                     pressed = touchDrawing && releasedTouch && !swipe && !touchConsumed
                         && TouchContains(r, fingerStart) && TouchContains(r, fingerPosition);
                     if (pressed) touchConsumed = true;
@@ -216,7 +241,7 @@ namespace FaziRiver.AR
             float top = doubleNav ? header.y + 53 : header.y;
             float gap = 6, width = (navWidth - gap * 3) / 4f;
             if (Tap(At(left, top, width, Line), L("圖鑑", "Guide"), mode == Mode.Preview) && mode != Mode.Preview) { owner.EnterPreview(); exhibit.showInfo = false; exhibit.showSettings = false; }
-            if (Tap(At(left + width + gap, top, width, Line), L("掃描", "Scan"), mode == Mode.Camera, true) && mode != Mode.Camera) { exhibit.showInfo = false; exhibit.showSettings = false; if (mode == Mode.Demo) owner.EnterPreview(); owner.EnterAR(); }
+            if (Tap(At(left + width + gap, top, width, Line), L("掃描", "Scan"), mode == Mode.Camera, !AndroidGlass) && mode != Mode.Camera) { exhibit.showInfo = false; exhibit.showSettings = false; if (mode == Mode.Demo) owner.EnterPreview(); owner.EnterAR(); }
             if (Tap(At(left + (width + gap) * 2, top, width, Line), L("多卡示範", "Demo"), mode == Mode.Demo) && mode != Mode.Demo) owner.EnterSimulation();
             if (Tap(At(left + (width + gap) * 3, top, width, Line), L("設定", "Settings"), exhibit.showSettings))
             {
@@ -376,13 +401,13 @@ namespace FaziRiver.AR
         void Settings(Mode mode, float width)
         {
             string State(bool on) => on ? L("開啟", "On") : L("關閉", "Off");
-            if (Tap(At(0, 1, width, Line), L("河床與水光：", "Riverbed and light: ") + State(exhibit.habitats), exhibit.habitats)) exhibit.habitats = !exhibit.habitats;
-            if (Tap(At(0, 55, width, Line), L("魚群避讓：", "Fish avoidance: ") + State(exhibit.interactions), exhibit.interactions)) exhibit.interactions = !exhibit.interactions;
-            if (Tap(At(0, 109, width, Line), L("魚上方的觀察按鈕：", "Fish markers: ") + State(exhibit.labels), exhibit.labels)) exhibit.labels = !exhibit.labels;
+            if (Tap(At(0, 1, width, Line), L("河床與水光：", "Riverbed and light: ") + State(exhibit.habitats), exhibit.habitats, wrap: AndroidGlass, glassToggle: true)) exhibit.habitats = !exhibit.habitats;
+            if (Tap(At(0, 55, width, Line), L("魚群避讓：", "Fish avoidance: ") + State(exhibit.interactions), exhibit.interactions, wrap: AndroidGlass, glassToggle: true)) exhibit.interactions = !exhibit.interactions;
+            if (Tap(At(0, 109, width, Line), L("魚上方的觀察按鈕：", "Fish markers: ") + State(exhibit.labels), exhibit.labels, wrap: AndroidGlass, glassToggle: true)) exhibit.labels = !exhibit.labels;
             float y = 174;
             if (mode == Mode.Preview)
             {
-                if (Tap(At(0, 163, width, Line), L("模型自動旋轉：", "Auto-rotate model: ") + State(owner.autoRotate), owner.autoRotate)) owner.autoRotate = !owner.autoRotate;
+                if (Tap(At(0, 163, width, Line), L("模型自動旋轉：", "Auto-rotate model: ") + State(owner.autoRotate), owner.autoRotate, wrap: AndroidGlass, glassToggle: true)) owner.autoRotate = !owner.autoRotate;
                 Label(At(0, 224, width, 20), L("模型大小", "Model size"), meta);
                 owner.modelScale = Slider(At(0, 244, width - 8, 42), owner.modelScale, .5f, 2f);
                 y = 284;
